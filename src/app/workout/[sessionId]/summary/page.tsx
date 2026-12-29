@@ -8,20 +8,16 @@ export const dynamic = 'force-dynamic'
 export default async function WorkoutSummaryPage({
   params,
 }: PageProps<'/workout/[sessionId]/summary'>) {
-  const { sessionId: sessionIdStr } = await params
-  const sessionId = Number(sessionIdStr)
+  const sessionId = Number((await params).sessionId)
   if (!Number.isFinite(sessionId)) notFound()
 
   const detail = await loadSessionDetail(sessionId)
   if (!detail || detail.session.status !== 'completed') notFound()
 
-  const summary = await buildWorkoutSummary(detail)
-  if (!summary) notFound()
-
   return (
     <WorkoutSummaryView
       sessionId={sessionId}
-      summary={summary}
+      summary={await buildWorkoutSummary(detail)}
       initialNote={detail.session.note}
     />
   )

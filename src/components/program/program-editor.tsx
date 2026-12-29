@@ -1,62 +1,117 @@
 'use client'
 
 import { useState, useTransition } from 'react'
-import { useRouter } from 'next/navigation'
-import { updateSlotAction } from '@/app/actions/program'
+import { ChevronRight } from 'lucide-react'
+import { replaceSlotExerciseAction, updateSlotAction } from '@/app/actions/program'
 import { Button } from '@/components/ui/button'
-import { Input } from '@/components/ui/input'
-import { Label } from '@/components/ui/label'
-import type { TemplateWithSlots } from '@/lib/db/program'
-import type { WorkoutTemplateCode } from '@/lib/db/schema'
-import { WORKOUT_CODE_COLORS } from '@/lib/program/types'
-import { cn } from '@/lib/utils'
-import { formatDuration } from '@/lib/utils'
+import { Sheet } from '@/components/ui/sheet'
 import { ACTION_ERROR_MESSAGE } from '@/lib/action-error'
+import type { SlotPatch, SlotWithExercise, TemplateWithSlots } from '@/lib/db/program'
+import type { Exercise } from '@/lib/db/schema'
+import { WORKOUT_INFO } from '@/lib/program/types'
+import { formatRepRange } from '@/lib/progression/weight'
+import { formatDuration, pluralUk } from '@/lib/utils'
 
 interface ProgramEditorProps {
   templates: TemplateWithSlots[]
-  /** Rotation phase of each workout's next session, to mark which variant of a pair runs then. */
-  nextPhase: Record<WorkoutTemplateCode, 0 | 1>
+  swapGroups: Record<string, Exercise[]>
 }
 
-export const ProgramEditor = ({ templates, nextPhase }: ProgramEditorProps) => {
-  const router = useRouter()
-  const [pending, startTransition] = useTransition()
-  const [editingId, setEditingId] = useState<number | null>(null)
-  const [draft, setDraft] = useState<Record<string, string>>({})
+const SlotList = ({
+  slots,
+  onOpen,
+}: {
+  slots: SlotWithExercise[]
+  onOpen: (slot: SlotWithExercise) => void
+}) => (
+  <ul className="flex flex-col divide-y divide-border/70 rounded-2xl bg-card">
+    {slots.map((slot) => (
+      <li key={slot.id}>
+        <button
+          type="button"
+          onClick={() => onOpen(slot)}
+          className="flex min-h-16 w-full items-center gap-3 px-4 py-2.5 text-left"
+        >
+          <span className="min-w-0 flex-1">
+            <span className="block leading-snug">{slot.exercise.name}</span>
+            <span className="text-sm text-muted-foreground">
+              {slot.sets} × {formatRepRange(slot.repMin, slot.repMax, slot.exercise.measure, slot.exercise.perSide)}
+            </span>
+          </span>
+          <ChevronRight className="h-5 w-5 shrink-0 text-muted-foreground" aria-hidden="true" />
+        </button>
+      </li>
+    ))}
+  </ul>
+)
+
+const Stepper = ({
+  label,
+  value,
+  display,
+  step,
+  min,
+  max,
+  onChange,
+}: {
+  label: string
+  value: number
+  display?: string
+  step: number
+  min: number
+  max: number
+  onChange: (n: number) => void
+}) => {
+  const buttonClass =
+    'flex h-12 w-12 items-center justify-center rounded-xl bg-secondary text-xl disabled:opacity-40'
+  const set = (n: number) => onChange(Math.min(max, Math.max(min, Math.round(n * 100) / 100)))
+  return (
+    <div className="flex items-center gap-2" role="group" aria-label={label}>
+      <span className="flex-1 text-[15px]">{label}</span>
+      <button type="button" className={buttonClass} aria-label="Менше" disabled={value <= min} onClick={() => set(value - step)}>
+        −
+      </button>
+      <output className="w-14 text-center font-semibold tabular-nums">
+        {display ?? String(value).replace('.', ',')}
+      </output>
+      <button type="button" className={buttonClass} aria-label="Більше" disabled={value >= max} onClick={() => set(value + step)}>
+        +
+      </button>
+    </div>
+  )
+}
+
+const SlotSheet = ({
+  slot,
+  alternatives,
+  onClose,
+}: {
+  slot: SlotWithExercise
+  alternatives: Exercise[]
+  onClose: () => void
+}) => {
+  const [draft, setDraft] = useState<SlotPatch>({
+    sets: slot.sets,
+    repMin: slot.repMin,
+    repMax: slot.repMax,
+    restSec: slot.restSec,
+    increment: slot.increment,
+    optional: slot.optional,
+  })
   const [error, setError] = useState<string | null>(null)
+  const [pending, startTransition] = useTransition()
 
-  const startEdit = (slotId: number, slot: TemplateWithSlots['slots'][0]) => {
-    setEditingId(slotId)
-    setError(null)
-    setDraft({
-      sets: String(slot.sets),
-      repMin: String(slot.repMin),
-      repMax: String(slot.repMax),
-      rirMin: String(slot.rirMin),
-      rirMax: String(slot.rirMax),
-      restSec: String(slot.restSec),
-      startWeight: slot.startWeight != null ? String(slot.startWeight) : '',
-      increment: String(slot.increment),
-    })
-  }
+  const { measure, weightType } = slot.exercise
+  const seconds = measure === 'seconds'
+  const repStep = seconds ? 5 : 1
+  const patch = (p: Partial<SlotPatch>) => setDraft((d) => ({ ...d, ...p }))
 
-  const save = (slotId: number) => {
+  const run = (action: () => Promise<void>) => {
     setError(null)
     startTransition(async () => {
       try {
-        await updateSlotAction(slotId, {
-          sets: Number(draft.sets),
-          repMin: Number(draft.repMin),
-          repMax: Number(draft.repMax),
-          rirMin: Number(draft.rirMin),
-          rirMax: Number(draft.rirMax),
-          restSec: Number(draft.restSec),
-          startWeight: draft.startWeight ? Number(draft.startWeight) : null,
-          increment: Number(draft.increment),
-        })
-        setEditingId(null)
-        router.refresh()
+        await action()
+        onClose()
       } catch {
         setError(ACTION_ERROR_MESSAGE)
       }
@@ -64,85 +119,117 @@ export const ProgramEditor = ({ templates, nextPhase }: ProgramEditorProps) => {
   }
 
   return (
-    <div className="flex flex-col gap-6">
-      {templates.map((tpl) => (
-        <section key={tpl.id} className="flex flex-col gap-3">
-          <h2
-            className={cn(
-              'inline-flex w-fit rounded-lg border px-3 py-1 text-sm font-semibold',
-              WORKOUT_CODE_COLORS[tpl.code],
-            )}
-          >
-            Тренування {tpl.code}
-          </h2>
-          <ul className="flex flex-col gap-2">
-            {tpl.slots.map((slot) => (
-              <li key={slot.id} className="rounded-xl border border-border bg-card p-3">
-                <p className="font-medium">{slot.exercise.name}</p>
-                {slot.rotationGroup && (
-                  <p className="text-xs text-muted-foreground">
-                    ⇄ через раз з{' '}
-                    {tpl.slots
-                      .filter((s) => s.rotationGroup === slot.rotationGroup && s.id !== slot.id)
-                      .map((s) => `«${s.exercise.name}»`)
-                      .join(', ')}
-                    {slot.rotationPhase === nextPhase[tpl.code] ? ' · наступного разу' : ' · через раз'}
-                  </p>
-                )}
-                <p className="text-xs text-muted-foreground">
-                  {slot.sets} × {slot.repMin}–{slot.repMax} · RIR {slot.rirMin}–{slot.rirMax} ·{' '}
-                  {formatDuration(slot.restSec)}
-                  {slot.startWeight != null ? ` · старт ${slot.startWeight} kg` : ' · підібрати'}
-                </p>
+    <Sheet title={slot.exercise.name} onClose={onClose}>
+      <Stepper label="Підходи" value={draft.sets} step={1} min={1} max={8} onChange={(sets) => patch({ sets })} />
+      <Stepper
+        label={seconds ? 'Секунд від' : 'Повторів від'}
+        value={draft.repMin}
+        step={repStep}
+        min={repStep}
+        max={draft.repMax}
+        onChange={(repMin) => patch({ repMin })}
+      />
+      <Stepper
+        label={seconds ? 'Секунд до' : 'Повторів до'}
+        value={draft.repMax}
+        step={repStep}
+        min={draft.repMin}
+        max={seconds ? 180 : 50}
+        onChange={(repMax) => patch({ repMax })}
+      />
+      <Stepper
+        label="Відпочинок"
+        value={draft.restSec}
+        display={formatDuration(draft.restSec)}
+        step={15}
+        min={15}
+        max={300}
+        onChange={(restSec) => patch({ restSec })}
+      />
+      {weightType !== 'bodyweight' && weightType !== 'band' && (
+        <Stepper
+          label="Крок ваги, кг"
+          value={draft.increment}
+          step={0.5}
+          min={0.5}
+          max={20}
+          onChange={(increment) => patch({ increment })}
+        />
+      )}
+      <label className="flex min-h-12 items-center justify-between gap-3 text-[15px]">
+        Лише за бажанням
+        <input
+          type="checkbox"
+          checked={draft.optional}
+          onChange={(e) => patch({ optional: e.target.checked })}
+          className="h-6 w-6 accent-amber-400"
+        />
+      </label>
 
-                {editingId === slot.id ? (
-                  <div className="mt-3 grid grid-cols-2 gap-2">
-                    {(['sets', 'repMin', 'repMax', 'rirMin', 'rirMax', 'restSec', 'startWeight', 'increment'] as const).map(
-                      (key) => (
-                        <div key={key} className="flex flex-col gap-1">
-                          <Label className="text-xs">{key}</Label>
-                          <Input
-                            value={draft[key] ?? ''}
-                            onChange={(e) => setDraft((d) => ({ ...d, [key]: e.target.value }))}
-                            className="h-10"
-                          />
-                        </div>
-                      ),
-                    )}
-                    <div className="col-span-2 flex gap-2">
-                      <Button
-                        type="button"
-                        className="touch-target flex-1"
-                        disabled={pending}
-                        onClick={() => save(slot.id)}
-                      >
-                        Зберегти
-                      </Button>
-                      <Button type="button" variant="ghost" onClick={() => setEditingId(null)}>
-                        Скасувати
-                      </Button>
-                    </div>
-                    {error && (
-                      <p className="col-span-2 text-sm text-orange-400" role="alert">
-                        {error}
-                      </p>
-                    )}
-                  </div>
-                ) : (
-                  <Button
-                    type="button"
-                    variant="secondary"
-                    className="mt-2 h-10 w-full"
-                    onClick={() => startEdit(slot.id, slot)}
-                  >
-                    Редагувати
-                  </Button>
-                )}
-              </li>
-            ))}
-          </ul>
+      {error && (
+        <p className="text-sm text-orange-300" role="alert">
+          {error}
+        </p>
+      )}
+      <Button className="h-14 text-base" disabled={pending} onClick={() => run(() => updateSlotAction(slot.id, draft))}>
+        Зберегти
+      </Button>
+
+      {alternatives.length > 0 && (
+        <section className="mt-2 flex flex-col gap-2">
+          <h3 className="text-sm font-semibold">Замінити вправу на</h3>
+          {alternatives.map((ex) => (
+            <button
+              key={ex.id}
+              type="button"
+              disabled={pending}
+              onClick={() => run(() => replaceSlotExerciseAction(slot.id, ex.id))}
+              className="min-h-12 rounded-xl bg-secondary px-4 py-2 text-left text-[15px] disabled:opacity-50"
+            >
+              {ex.name}
+            </button>
+          ))}
         </section>
-      ))}
-    </div>
+      )}
+    </Sheet>
+  )
+}
+
+export const ProgramEditor = ({ templates, swapGroups }: ProgramEditorProps) => {
+  const [open, setOpen] = useState<SlotWithExercise | null>(null)
+  const template = open && templates.find((t) => t.id === open.workoutTemplateId)
+  const usedIds = new Set(template?.slots.map((s) => s.exerciseId))
+  const alternatives = (swapGroups[open?.exercise.swapGroup ?? ''] ?? []).filter(
+    (e) => !usedIds.has(e.id),
+  )
+
+  return (
+    <>
+      {templates.map((tpl) => {
+        const main = tpl.slots.filter((s) => !s.optional)
+        const optional = tpl.slots.filter((s) => s.optional)
+        const sets = main.reduce((n, s) => n + s.sets, 0)
+        return (
+          <section key={tpl.id}>
+            <div className="mb-2 flex items-baseline justify-between">
+              <h2 className="text-lg font-bold">{WORKOUT_INFO[tpl.code].title}</h2>
+              <p className="text-sm text-muted-foreground">
+                {sets} {pluralUk(sets, 'підхід', 'підходи', 'підходів')}
+              </p>
+            </div>
+            <SlotList slots={main} onOpen={setOpen} />
+            {optional.length > 0 && (
+              <>
+                <h3 className="mb-2 mt-3 text-sm text-muted-foreground">За бажанням</h3>
+                <SlotList slots={optional} onOpen={setOpen} />
+              </>
+            )}
+          </section>
+        )
+      })}
+      {open && (
+        <SlotSheet key={open.id} slot={open} alternatives={alternatives} onClose={() => setOpen(null)} />
+      )}
+    </>
   )
 }

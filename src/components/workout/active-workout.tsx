@@ -1,34 +1,32 @@
 'use client'
 
-import { useCallback, useEffect, useMemo, useState } from 'react'
 import { unstable_rethrow } from 'next/navigation'
+import { useEffect, useState, useTransition } from 'react'
+import { ArrowLeftRight, Check, ChevronDown, ListChecks, SkipForward } from 'lucide-react'
 import {
+  actionAbandonSession,
   actionAddExtraSet,
+  actionAddOptionalExercise,
   actionCompleteSet,
   actionFinishWorkout,
+  actionFinishWorkoutEarly,
+  actionRateExercise,
   actionSkipExercise,
   actionSkipSet,
+  actionSwapExercise,
 } from '@/app/actions/workout-session'
-import { SetEntryRow } from '@/components/workout/set-entry-row'
-import { RestTimerSheet } from '@/components/workout/rest-timer-sheet'
-import { ExerciseListSheet } from '@/components/workout/exercise-list-sheet'
 import { Button } from '@/components/ui/button'
-import { Badge } from '@/components/ui/badge'
-import type { SessionDetail } from '@/lib/db/workout-sessions'
-import type { SkipReason } from '@/lib/db/schema'
-import { SKIP_REASON_LABELS } from '@/lib/db/schema'
-import {
-  PROGRESSION_BADGE_CLASS,
-  PROGRESSION_LABELS,
-  type ProgressionStatus,
-} from '@/lib/program/types'
-import { formatWeight } from '@/lib/progression/weight'
-import type { WeightType } from '@/lib/program/types'
-import { formatDuration } from '@/lib/utils'
-import { cn } from '@/lib/utils'
-import { useWakeLock } from '@/lib/hooks/use-wake-lock'
+import { BackAdvice, ExerciseRating, type Rating } from '@/components/workout/exercise-rating'
+import { RestTimerBar } from '@/components/workout/rest-timer-bar'
+import { SetForm, type SetFormValues } from '@/components/workout/set-form'
+import { PlanSheet, SkipSheet, SwapSheet } from '@/components/workout/workout-sheets'
 import { ACTION_ERROR_MESSAGE } from '@/lib/action-error'
-import { formatDecimalKg, parseDecimalKg, sanitizeDecimalKgInput } from '@/lib/decimal-kg-input'
+import type { ExerciseLogRow, SessionDetail, SetLogRow } from '@/lib/db/workout-sessions'
+import { formatDecimalKg, parseDecimalKg } from '@/lib/decimal-kg-input'
+import { useWakeLock } from '@/lib/hooks/use-wake-lock'
+import { PROGRESSION_LABELS, PROGRESSION_TEXT_CLASS, WORKOUT_INFO } from '@/lib/program/types'
+import { formatRepRange, formatWeight } from '@/lib/progression/weight'
+import { cn, formatDuration, pluralUk } from '@/lib/utils'
 
 interface ActiveWorkoutProps {
   detail: SessionDetail
@@ -36,470 +34,414 @@ interface ActiveWorkoutProps {
   timerVibration: boolean
 }
 
+const hasPending = (ex: ExerciseLogRow): boolean => ex.sets.some((s) => s.status === 'pending')
+
+/** Sets are over, something was done, and it hasn't been rated. */
+const needsRating = (ex: ExerciseLogRow): boolean =>
+  !hasPending(ex) && ex.status === 'done' && (ex.techniqueClean === null || ex.backFeel === null)
+
+const isOpen = (ex: ExerciseLogRow): boolean => hasPending(ex) || needsRating(ex)
+
+const formFor = (ex: ExerciseLogRow, set: SetLogRow): SetFormValues => {
+  const lastDone = [...ex.sets].reverse().find((s) => s.status === 'done')
+  const weight = set.weight ?? (ex.weightType === 'band' ? 1 : null)
+  return {
+    weight: weight === null ? '' : formatDecimalKg(weight),
+    reps: (set.status === 'pending' ? lastDone?.reps : null) ?? set.reps ?? ex.repMin,
+    rir: set.rir ?? ex.rirMin,
+  }
+}
+
+const setLabel = (ex: ExerciseLogRow, set: SetLogRow): string => {
+  if (set.status === 'skipped') return 'пропуск'
+  if (set.status === 'pending') return '—'
+  const unit = ex.measure === 'seconds' ? ' с' : ''
+  if (ex.weightType === 'bodyweight' || ex.weightType === 'band') return `${set.reps}${unit}`
+  return `${formatDecimalKg(set.weight ?? 0).replace('.', ',')} × ${set.reps}`
+}
+
 export const ActiveWorkout = ({ detail, timerSound, timerVibration }: ActiveWorkoutProps) => {
   useWakeLock(true)
 
-  const [exerciseIndex, setExerciseIndex] = useState(() => {
-    const firstPending = detail.exercises.findIndex((e) =>
-      e.sets.some((s) => s.status === 'pending'),
-    )
-    return firstPending >= 0 ? firstPending : 0
-  })
-
-  // Explicitly tapped set; null means "first pending set of the current exercise",
-  // so after a set is saved the next one is picked up automatically.
-  const [selectedSetId, setSelectedSetId] = useState<number | string | null>(null)
-
-  const [weightInput, setWeightInput] = useState('0')
-  const [reps, setReps] = useState<number>(8)
-  const [rir, setRir] = useState<number>(2)
-  const [formSetId, setFormSetId] = useState<number | string | null>(null)
-  const [saving, setSaving] = useState(false)
-  const [showExerciseList, setShowExerciseList] = useState(false)
-  const [skipMode, setSkipMode] = useState<'set' | 'exercise' | null>(null)
+  const { exercises } = detail
+  const sessionId = detail.session.id
+  const [index, setIndex] = useState(() => Math.max(0, exercises.findIndex(isOpen)))
+  // A tapped finished set, opened for correction; otherwise the first pending one is active.
+  const [editingId, setEditingId] = useState<number | null>(null)
+  const [form, setForm] = useState<{ setId: number; values: SetFormValues } | null>(null)
+  const [rating, setRating] = useState<{ logId: number; value: Rating } | null>(null)
+  const [sheet, setSheet] = useState<'plan' | 'swap' | 'skip' | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [elapsedSec, setElapsedSec] = useState(0)
-
-  const exercise = detail.exercises[exerciseIndex]
-  const firstPendingSet = exercise?.sets.find((s) => s.status === 'pending') ?? null
-  const activeSet =
-    exercise?.sets.find((s) => s.id === selectedSetId) ?? firstPendingSet
-  const activeSetId = activeSet?.id ?? null
-
-  const increment = exercise?.slot.increment ?? 2.5
+  const [pending, startTransition] = useTransition()
 
   useEffect(() => {
     const start = new Date(detail.session.startedAt).getTime()
-    const tick = () => setElapsedSec(Math.floor((Date.now() - start) / 1000))
+    const tick = () => setElapsedSec(Math.max(0, Math.floor((Date.now() - start) / 1000)))
     tick()
     const id = setInterval(tick, 1000)
     return () => clearInterval(id)
   }, [detail.session.startedAt])
 
-  // Prefill the inputs whenever a different set becomes active.
-  if (activeSet && exercise && formSetId !== activeSet.id) {
-    setFormSetId(activeSet.id)
-    setWeightInput(formatDecimalKg(activeSet.weight ?? exercise.suggestedWeight ?? 0))
-    const lastDone = [...exercise.sets].reverse().find((s) => s.status === 'done')
-    setReps(lastDone?.reps ?? activeSet.reps ?? exercise.repMin)
-    setRir(activeSet.rir ?? exercise.rirMin)
+  const exercise = exercises[Math.min(index, exercises.length - 1)]
+  if (!exercise) return null
+
+  const activeSet =
+    exercise.sets.find((s) => s.id === editingId) ??
+    exercise.sets.find((s) => s.status === 'pending') ??
+    null
+  const values =
+    activeSet && form?.setId === activeSet.id
+      ? form.values
+      : activeSet
+        ? formFor(exercise, activeSet)
+        : null
+  const ratingValue: Rating =
+    rating?.logId === exercise.id
+      ? rating.value
+      : { techniqueClean: exercise.techniqueClean, backFeel: exercise.backFeel }
+  const rate = !activeSet && needsRating(exercise)
+
+  // The next unfinished exercise after this one, wrapping to those left behind.
+  const order = exercises.map((_, i) => (index + 1 + i) % exercises.length)
+  const nextIndex = order.find((i) => i !== index && isOpen(exercises[i])) ?? null
+  const nextExercise = nextIndex === null ? null : exercises[nextIndex]
+
+  const goTo = (i: number) => {
+    setIndex(i)
+    setEditingId(null)
+    setError(null)
+    setSheet(null)
+    window.scrollTo({ top: 0 })
   }
 
-  const selectExercise = useCallback((index: number) => {
-    setExerciseIndex(index)
-    setSelectedSetId(null)
-  }, [])
-
-  const totalSets = useMemo(
-    () => detail.exercises.reduce((n, e) => n + e.sets.length, 0),
-    [detail.exercises],
-  )
-  const completedSets = useMemo(
-    () =>
-      detail.exercises.reduce(
-        (n, e) => n + e.sets.filter((s) => s.status === 'done' || s.status === 'skipped').length,
-        0,
-      ),
-    [detail.exercises],
-  )
-
-  const progressionStatus = (exercise?.suggestedStatus ?? 'first') as ProgressionStatus
-
-  const currentExerciseDone = exercise?.sets.every((s) => s.status !== 'pending') ?? false
-  const nextExerciseIndex = detail.exercises.findIndex(
-    (e, i) => i > exerciseIndex && e.sets.some((s) => s.status === 'pending'),
-  )
-  const hasNextExercise = nextExerciseIndex >= 0
-  const allWorkoutDone = completedSets >= totalSets
-
-  const goToNextExercise = useCallback(() => {
-    if (nextExerciseIndex >= 0) selectExercise(nextExerciseIndex)
-  }, [nextExerciseIndex, selectExercise])
-
-  const handleCompleteSet = async () => {
-    if (!activeSet || typeof activeSet.id !== 'number') return
-    const weight = parseDecimalKg(weightInput)
-    if (weight == null || weight < 0) return
+  const run = (action: () => Promise<unknown>, onSuccess?: () => void) => {
     setError(null)
-    setSaving(true)
-    try {
-      await actionCompleteSet({
-        setId: activeSet.id,
-        weight,
-        reps,
-        rir,
-      })
-      setSelectedSetId(null)
-    } catch {
-      setError(ACTION_ERROR_MESSAGE)
-    } finally {
-      setSaving(false)
-    }
-  }
-
-  const handleSkip = async (reason: SkipReason) => {
-    setError(null)
-    setSaving(true)
-    try {
-      if (skipMode === 'exercise' && exercise && typeof exercise.id === 'number') {
-        await actionSkipExercise(exercise.id, reason)
-      } else if (activeSet && typeof activeSet.id === 'number') {
-        await actionSkipSet(activeSet.id, reason)
+    startTransition(async () => {
+      try {
+        await action()
+        onSuccess?.()
+      } catch (e) {
+        // A redirect (finish, cancel) arrives as an exception too.
+        unstable_rethrow(e)
+        setError(ACTION_ERROR_MESSAGE)
       }
-      setSelectedSetId(null)
-    } catch {
-      setError(ACTION_ERROR_MESSAGE)
-    } finally {
-      setSkipMode(null)
-      setSaving(false)
-    }
+    })
   }
 
-  const handleAddExtra = async (logId: number | string) => {
-    if (typeof logId !== 'number') return
-    setError(null)
-    try {
-      await actionAddExtraSet(logId)
-    } catch {
-      setError(ACTION_ERROR_MESSAGE)
+  const completeSet = () => {
+    if (!activeSet || !values) return
+    const noLoad = exercise.weightType === 'bodyweight'
+    const weight = noLoad ? null : parseDecimalKg(values.weight)
+    if (!noLoad && weight === null) {
+      setError('Вкажи вагу, з якою робиш цей підхід')
+      return
     }
+    if (values.reps <= 0) {
+      setError('Вкажи, скільки вийшло. Якщо підходу не було, пропусти його')
+      return
+    }
+    run(
+      () => actionCompleteSet({ setId: activeSet.id, weight, reps: values.reps, rir: values.rir }),
+      () => {
+        setEditingId(null)
+        setForm(null)
+      },
+    )
   }
 
-  const handleFinish = async () => {
-    setError(null)
-    setSaving(true)
-    try {
-      const result = await actionFinishWorkout(detail.session.id)
-      if (result && !result.ok) {
-        setError(`Залишилось ${result.pending} підходів без запису`)
+  const saveRating = (value: Rating) => {
+    const { techniqueClean, backFeel } = value
+    if (techniqueClean === null || backFeel === null) return
+    run(
+      () => actionRateExercise(exercise.id, { techniqueClean, backFeel }),
+      () => {
+        if (nextIndex !== null) goTo(nextIndex)
+      },
+    )
+  }
+
+  const mainButton = (): { label: string; onClick: () => void; disabled?: boolean } => {
+    if (activeSet) {
+      return editingId === activeSet.id && activeSet.status !== 'pending'
+        ? { label: 'Зберегти зміни', onClick: completeSet }
+        : { label: `Готово · підхід ${activeSet.setIndex + 1}`, onClick: completeSet }
+    }
+    if (rate) {
+      const untouched = ratingValue.techniqueClean === null && ratingValue.backFeel === null
+      if (untouched) {
+        return {
+          label: 'Чисто, поперек спокійний',
+          onClick: () => saveRating({ techniqueClean: true, backFeel: 'ok' }),
+        }
       }
-    } catch (e) {
-      // A successful finish redirects to the summary; let that through.
-      unstable_rethrow(e)
-      setError(ACTION_ERROR_MESSAGE)
-    } finally {
-      setSaving(false)
+      return {
+        label: 'Зберегти оцінку',
+        onClick: () => saveRating(ratingValue),
+        disabled: ratingValue.techniqueClean === null || ratingValue.backFeel === null,
+      }
     }
+    if (nextExercise && nextIndex !== null) {
+      return { label: `Далі: ${nextExercise.name}`, onClick: () => goTo(nextIndex) }
+    }
+    return { label: 'Завершити тренування', onClick: () => run(() => actionFinishWorkout(sessionId)) }
   }
+  const main = mainButton()
 
-  if (!exercise) {
-    return null
-  }
+  const target = formatWeight(exercise.suggestedWeight, exercise.weightType)
+  const canSwap = exercise.status === 'pending' && exercise.swapOptions.length > 0
 
   return (
-    <div className="flex flex-col gap-4 px-4 pb-[calc(11rem+env(safe-area-inset-bottom,0px))] pt-4">
-      <header className="flex flex-col gap-1">
-        <div className="flex items-center justify-between text-sm text-muted-foreground">
-          <span>
-            Тренування {detail.templateCode} · {formatDuration(elapsedSec)}
-          </span>
-          <span className="text-right leading-tight">
-            Вправа {exerciseIndex + 1}/{detail.exercises.length}
-            <br />
-            {exercise.sets.filter((s) => s.status !== 'pending').length}/{exercise.sets.length} тут ·{' '}
-            {completedSets}/{totalSets} загалом
-          </span>
-        </div>
-      </header>
-
-      <section className="flex flex-col gap-3 rounded-2xl border border-border bg-card p-4">
-        <div className="flex flex-wrap items-start justify-between gap-2">
-          <h1 className="text-lg font-semibold leading-tight">{exercise.exerciseName}</h1>
-          {exercise.suggestedStatus && (
-            <Badge
-              variant="outline"
-              className={cn(PROGRESSION_BADGE_CLASS[progressionStatus])}
-            >
-              {PROGRESSION_LABELS[progressionStatus]}
-            </Badge>
-          )}
-        </div>
-        <p className="text-sm text-muted-foreground">
-          {exercise.effectiveSets} × {exercise.repMin}–{exercise.repMax} · запас {exercise.rirMin}
-          {exercise.rirMax !== exercise.rirMin ? `–${exercise.rirMax}` : ''} · відпочинок{' '}
-          {formatDuration(exercise.restSec)}
-        </p>
-        {exercise.suggestedWeight != null && exercise.suggestedStatus !== 'first' && (
-          <p className="text-sm text-emerald-400/90">
-            {exercise.progressionHint}
-            {exercise.suggestedWeight != null && (
-              <>
-                {' '}
-                · ціль{' '}
-                {formatWeight(exercise.suggestedWeight, exercise.weightType as WeightType)}
-              </>
-            )}
-          </p>
-        )}
-        {exercise.lastTimeDisplay && (
+    <main className="flex flex-col gap-4 px-4 pb-[calc(19rem+env(safe-area-inset-bottom,0px))] pt-3">
+      <header className="flex flex-col gap-3">
+        <div className="flex items-center justify-between">
           <p className="text-sm text-muted-foreground">
-            Минулого разу:{' '}
-            <span className="text-foreground/80">{exercise.lastTimeDisplay}</span>
+            {WORKOUT_INFO[detail.templateCode].title} ·{' '}
+            <span className="tabular-nums">{formatDuration(elapsedSec)}</span>
           </p>
-        )}
-
-        <div className="grid grid-cols-[2rem_1fr_1fr_1fr_2rem] gap-1 px-2 text-xs text-muted-foreground">
-          <span>#</span>
-          <span>Вага</span>
-          <span>Reps</span>
-          <span>Запас</span>
-          <span />
+          <button
+            type="button"
+            onClick={() => setSheet('plan')}
+            className="-mr-2 flex min-h-11 items-center gap-2 rounded-xl px-2 text-sm font-medium"
+          >
+            <ListChecks className="h-5 w-5" aria-hidden="true" />
+            План
+          </button>
         </div>
-
-        <div className="flex flex-col gap-2">
-          {exercise.sets.map((set) => {
-            const isActive = set.id === activeSetId
-            const isLocked =
-              set.status === 'pending' &&
-              firstPendingSet != null &&
-              set.setIndex > firstPendingSet.setIndex
-
+        <div
+          className="flex gap-1.5"
+          role="img"
+          aria-label={`Вправа ${index + 1} з ${exercises.length}`}
+        >
+          {exercises.map((ex, i) => {
+            const resolved = ex.sets.filter((s) => s.status !== 'pending').length
             return (
-              <SetEntryRow
-                key={set.id}
-                set={set}
-                isActive={isActive}
-                isLocked={isLocked}
-                suggestedReps={set.reps == null ? exercise.repMin : null}
-                onSelect={() => setSelectedSetId(set.id)}
-              />
+              <span
+                key={ex.id}
+                className={cn(
+                  'h-1.5 flex-1 overflow-hidden rounded-full bg-secondary',
+                  i === index && 'ring-1 ring-amber-400/70 ring-offset-2 ring-offset-background',
+                )}
+              >
+                <span
+                  className="block h-full rounded-full bg-amber-400 transition-all"
+                  style={{ width: `${(resolved / Math.max(1, ex.sets.length)) * 100}%` }}
+                />
+              </span>
             )
           })}
         </div>
+      </header>
 
-        {currentExerciseDone && !allWorkoutDone && hasNextExercise && (
-          <div className="mt-3 flex flex-col gap-2 border-t border-border pt-4">
-            <p className="text-center text-sm text-muted-foreground">
-              Вправу «{exercise.exerciseName}» завершено
-            </p>
-            <Button
-              type="button"
-              className="touch-target h-14 w-full text-base"
-              onClick={goToNextExercise}
-            >
-              Наступна: {detail.exercises[nextExerciseIndex]?.exerciseName}
-            </Button>
-          </div>
+      <section>
+        <h1 className="text-2xl font-bold leading-tight tracking-tight">{exercise.name}</h1>
+        <p className="mt-1 text-sm text-muted-foreground">
+          {exercise.sets.length} {pluralUk(exercise.sets.length, 'підхід', 'підходи', 'підходів')} по{' '}
+          {formatRepRange(exercise.repMin, exercise.repMax, exercise.measure, exercise.perSide)}
+          {exercise.measure === 'reps' && ` · у запасі ${exercise.rirMin}–${exercise.rirMax}`}
+        </p>
+      </section>
+
+      <section className="rounded-2xl bg-card p-4">
+        <p className={cn('text-sm font-semibold', PROGRESSION_TEXT_CLASS[exercise.suggestedStatus])}>
+          {PROGRESSION_LABELS[exercise.suggestedStatus]}
+          {target && exercise.suggestedStatus !== 'first' && `: ${target}`}
+        </p>
+        <p className="mt-0.5 text-sm">{exercise.hint}</p>
+        {exercise.lastResult && (
+          <p className="mt-2 text-sm text-muted-foreground">
+            Минулого разу{' '}
+            <span className="font-medium tabular-nums text-foreground">{exercise.lastResult}</span>
+          </p>
         )}
-
-        {activeSet && activeSet.status === 'pending' && (
-          <div className="mt-2 flex flex-col gap-4 border-t border-border pt-4">
-            <div className="flex flex-col gap-2">
-              <span className="text-xs text-muted-foreground">Вага, кг</span>
-              <div className="flex items-center gap-2">
-                <Button
-                  type="button"
-                  variant="secondary"
-                  className="touch-target flex-1 text-xl"
-                  onClick={() => {
-                    const current = parseDecimalKg(weightInput) ?? 0
-                    setWeightInput(formatDecimalKg(Math.max(0, current - increment)))
-                  }}
-                  aria-label="Зменшити вагу"
-                >
-                  −
-                </Button>
-                <input
-                  type="text"
-                  inputMode="decimal"
-                  autoComplete="off"
-                  enterKeyHint="done"
-                  value={weightInput}
-                  onChange={(e) => setWeightInput(sanitizeDecimalKgInput(e.target.value))}
-                  className="touch-target w-24 rounded-xl border border-border bg-background text-center text-lg tabular-nums"
-                  aria-label="Вага, кг"
-                />
-                <Button
-                  type="button"
-                  variant="secondary"
-                  className="touch-target flex-1 text-xl"
-                  onClick={() => {
-                    const current = parseDecimalKg(weightInput) ?? 0
-                    setWeightInput(formatDecimalKg(current + increment))
-                  }}
-                  aria-label="Збільшити вагу"
-                >
-                  +
-                </Button>
-              </div>
-            </div>
-
-            <div className="flex flex-col gap-2">
-              <span className="text-xs text-muted-foreground">Повтори</span>
-              <div className="flex items-center gap-2">
-                <Button
-                  type="button"
-                  variant="secondary"
-                  className="touch-target flex-1 text-xl"
-                  onClick={() => setReps((r) => Math.max(0, r - 1))}
-                  aria-label="Зменшити повтори"
-                >
-                  −
-                </Button>
-                <span className="w-24 text-center text-lg font-semibold">{reps}</span>
-                <Button
-                  type="button"
-                  variant="secondary"
-                  className="touch-target flex-1 text-xl"
-                  onClick={() => setReps((r) => r + 1)}
-                  aria-label="Збільшити повтори"
-                >
-                  +
-                </Button>
-              </div>
-            </div>
-
-            <div className="flex flex-col gap-2">
-              <span className="text-xs text-muted-foreground">Запас (RIR)</span>
-              <div className="flex flex-wrap gap-2">
-                {[0, 1, 2, 3, 4].map((v) => (
-                  <button
-                    key={v}
-                    type="button"
-                    onClick={() => setRir(v)}
-                    className={cn(
-                      'touch-target min-w-12 rounded-xl border px-3 text-sm font-medium',
-                      rir === v
-                        ? 'border-amber-500/50 bg-amber-500/15 text-amber-200'
-                        : 'border-border bg-secondary',
-                    )}
-                  >
-                    {v === 4 ? '4+' : v}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            <Button
-              type="button"
-              className="touch-target h-14 w-full text-base"
-              disabled={saving}
-              onClick={handleCompleteSet}
-            >
-              ✓ Підхід виконано
-            </Button>
-          </div>
+        {exercise.cue && (
+          <details
+            key={exercise.exerciseId}
+            className="group -mb-2 mt-2 border-t border-border"
+            open={exercise.suggestedStatus === 'first'}
+          >
+            <summary className="flex min-h-11 cursor-pointer items-center text-sm font-medium">
+              Техніка
+              <ChevronDown
+                className="ml-auto h-5 w-5 text-muted-foreground transition-transform group-open:rotate-180"
+                aria-hidden="true"
+              />
+            </summary>
+            <p className="pb-3 text-[15px] leading-relaxed text-muted-foreground">{exercise.cue}</p>
+          </details>
         )}
       </section>
 
-      {error && (
-        <p className="text-sm text-orange-400" role="alert">
-          {error}
-        </p>
-      )}
+      <section className="flex flex-col gap-4 rounded-2xl bg-card p-4">
+        <ol className="flex flex-wrap gap-2">
+          {exercise.sets.map((set) => {
+            const active = set.id === activeSet?.id
+            const resolved = set.status !== 'pending'
+            return (
+              <li key={set.id} className="min-w-[5.5rem] flex-1">
+                <button
+                  type="button"
+                  disabled={!resolved}
+                  aria-label={`Підхід ${set.setIndex + 1}: ${setLabel(exercise, set)}${resolved ? ', виправити' : ''}`}
+                  onClick={() => {
+                    setEditingId(set.id)
+                    setForm(null)
+                  }}
+                  className={cn(
+                    'flex h-14 w-full flex-col items-center justify-center rounded-xl bg-secondary text-sm',
+                    active && 'ring-2 ring-amber-400',
+                    !active && !resolved && 'opacity-60',
+                  )}
+                >
+                  <span className="flex items-center gap-1 text-xs text-muted-foreground">
+                    {set.status === 'done' && (
+                      <Check className="h-3.5 w-3.5 text-emerald-300" aria-hidden="true" />
+                    )}
+                    Підхід {set.setIndex + 1}
+                  </span>
+                  <span className="font-semibold tabular-nums">{setLabel(exercise, set)}</span>
+                </button>
+              </li>
+            )
+          })}
+        </ol>
 
-      <footer className="fixed inset-x-0 bottom-0 z-40 mx-auto max-w-lg border-t border-border bg-background/95 pb-[env(safe-area-inset-bottom,0px)] backdrop-blur-md">
-        <div className="px-4 pt-3">
-          {allWorkoutDone ? (
-            <Button
-              type="button"
-              className="touch-target h-14 w-full text-base"
-              disabled={saving}
-              onClick={handleFinish}
-            >
-              Завершити тренування
-            </Button>
-          ) : currentExerciseDone && hasNextExercise ? (
-            <Button
-              type="button"
-              className="touch-target h-14 w-full text-base"
-              onClick={goToNextExercise}
-            >
-              Наступна: {detail.exercises[nextExerciseIndex]?.exerciseName}
-            </Button>
-          ) : (
-            <p className="py-2 text-center text-xs text-muted-foreground">
-              Залишилось {totalSets - completedSets} підходів у тренуванні
+        {activeSet && values && (
+          <SetForm
+            key={activeSet.id}
+            values={values}
+            onChange={(v) => {
+              setError(null)
+              setForm({ setId: activeSet.id, values: v })
+            }}
+            weightType={exercise.weightType}
+            measure={exercise.measure}
+            perSide={exercise.perSide}
+            increment={exercise.increment}
+          />
+        )}
+
+        {rate && (
+          <>
+            <h2 className="font-semibold">Як пройшла вправа?</h2>
+            <ExerciseRating
+              value={ratingValue}
+              onChange={(value) => setRating({ logId: exercise.id, value })}
+            />
+          </>
+        )}
+
+        {!activeSet && exercise.status !== 'skipped' && (
+          <Button
+            variant="ghost"
+            className="h-11 text-muted-foreground"
+            disabled={pending}
+            onClick={() => run(() => actionAddExtraSet(exercise.id))}
+          >
+            + ще підхід
+          </Button>
+        )}
+      </section>
+
+      <footer className="fixed inset-x-0 bottom-0 z-40 mx-auto max-w-lg rounded-t-2xl bg-card/95 pb-[calc(0.5rem+env(safe-area-inset-bottom,0px))] shadow-[0_-8px_24px_rgba(0,0,0,0.45)] backdrop-blur-md">
+        <RestTimerBar
+          sessionId={sessionId}
+          endsAt={detail.restTimer?.endsAt ?? null}
+          nextLabel={hasPending(exercise) ? exercise.name : (nextExercise?.name ?? null)}
+          soundEnabled={timerSound}
+          vibrationEnabled={timerVibration}
+        />
+        <div className="flex flex-col gap-1 px-4 pt-3">
+          {error && (
+            <p className="pb-1 text-sm text-orange-300" role="alert">
+              {error}
             </p>
           )}
-        </div>
-        {!allWorkoutDone && (
-          <nav className="flex gap-1 border-t border-border/60 px-2 py-2">
-            <Button
-              type="button"
-              variant="ghost"
-              className="h-11 min-h-11 flex-1 px-1 text-xs"
-              disabled={exerciseIndex === 0}
-              onClick={() => selectExercise(exerciseIndex - 1)}
-            >
-              ‹ Назад
-            </Button>
-            <Button
-              type="button"
-              variant="ghost"
-              className="h-11 min-h-11 flex-1 px-1 text-xs"
-              onClick={() => setShowExerciseList(true)}
-            >
-              Список
-            </Button>
-            <Button
-              type="button"
-              variant="ghost"
-              className="h-11 min-h-11 flex-1 px-1 text-xs"
-              disabled={!hasNextExercise}
-              onClick={goToNextExercise}
-            >
-              Далі ›
-            </Button>
-            <Button
-              type="button"
-              variant="ghost"
-              className="h-11 min-h-11 flex-1 px-1 text-xs"
-              onClick={() => setSkipMode(activeSet?.status === 'pending' ? 'set' : 'exercise')}
-            >
-              Пропустити
-            </Button>
-          </nav>
-        )}
-      </footer>
-
-      {skipMode && (
-        <div className="fixed inset-0 z-50 flex items-end bg-black/60">
-          <div className="w-full rounded-t-2xl border border-border bg-card p-4 pb-8">
-            <p className="mb-3 font-medium">Причина пропуску</p>
-            <div className="flex flex-col gap-2">
-              {(Object.keys(SKIP_REASON_LABELS) as SkipReason[]).map((key) => (
-                <Button
-                  key={key}
-                  type="button"
-                  variant="secondary"
-                  className="touch-target h-12 justify-start"
-                  onClick={() => handleSkip(key)}
-                >
-                  {SKIP_REASON_LABELS[key]}
-                </Button>
-              ))}
-              <Button type="button" variant="ghost" onClick={() => setSkipMode(null)}>
-                Скасувати
-              </Button>
+          {rate && ratingValue.backFeel && ratingValue.backFeel !== 'ok' && (
+            <div className="pb-2">
+              <BackAdvice backFeel={ratingValue.backFeel} />
             </div>
+          )}
+          <Button
+            className="h-16 w-full text-lg"
+            disabled={pending || main.disabled}
+            onClick={main.onClick}
+          >
+            <span className="truncate">{main.label}</span>
+          </Button>
+          <div className="flex min-h-11 gap-1">
+            {canSwap && (
+              <Button variant="ghost" className="flex-1" onClick={() => setSheet('swap')}>
+                <ArrowLeftRight className="h-4 w-4" aria-hidden="true" />
+                Замінити
+              </Button>
+            )}
+            {hasPending(exercise) && editingId === null && (
+              <Button variant="ghost" className="flex-1" onClick={() => setSheet('skip')}>
+                <SkipForward className="h-4 w-4" aria-hidden="true" />
+                Пропустити
+              </Button>
+            )}
+            {editingId !== null && (
+              <Button variant="ghost" className="flex-1" onClick={() => setEditingId(null)}>
+                Не змінювати
+              </Button>
+            )}
           </div>
         </div>
+      </footer>
+
+      {sheet === 'swap' && (
+        <SwapSheet
+          options={exercise.swapOptions}
+          disabled={pending}
+          onClose={() => setSheet(null)}
+          onSwap={(exerciseId, permanent) =>
+            run(
+              () => actionSwapExercise({ exerciseLogId: exercise.id, exerciseId, permanent }),
+              () => {
+                setForm(null)
+                setSheet(null)
+              },
+            )
+          }
+        />
       )}
-
-      <RestTimerSheet
-        sessionId={detail.session.id}
-        restTimer={detail.restTimer}
-        nextLabel={
-          firstPendingSet
-            ? `${exercise.exerciseName}, підхід ${firstPendingSet.setIndex + 1}`
-            : detail.exercises[nextExerciseIndex]?.exerciseName ?? null
-        }
-        soundEnabled={timerSound}
-        vibrationEnabled={timerVibration}
-      />
-
-      <ExerciseListSheet
-        open={showExerciseList}
-        onClose={() => setShowExerciseList(false)}
-        exercises={detail.exercises}
-        currentIndex={exerciseIndex}
-        onSelect={(index) => {
-          selectExercise(index)
-          setShowExerciseList(false)
-        }}
-        onAddExtra={handleAddExtra}
-      />
-    </div>
+      {sheet === 'skip' && (
+        <SkipSheet
+          canSkipSet={exercise.sets.filter((s) => s.status === 'pending').length > 1}
+          disabled={pending}
+          onClose={() => setSheet(null)}
+          onSkip={(what, reason) =>
+            run(
+              () =>
+                what === 'set' && activeSet
+                  ? actionSkipSet(activeSet.id, reason)
+                  : actionSkipExercise(exercise.id, reason),
+              () => setSheet(null),
+            )
+          }
+        />
+      )}
+      {sheet === 'plan' && (
+        <PlanSheet
+          exercises={exercises}
+          optional={detail.optional}
+          currentIndex={index}
+          hasDoneSets={exercises.some((e) => e.sets.some((s) => s.status === 'done'))}
+          disabled={pending}
+          onClose={() => setSheet(null)}
+          onSelect={goTo}
+          onAddOptional={(slotId) =>
+            run(
+              () => actionAddOptionalExercise(sessionId, slotId),
+              () => setSheet(null),
+            )
+          }
+          onFinishEarly={() => run(() => actionFinishWorkoutEarly(sessionId))}
+          onAbandon={() => run(() => actionAbandonSession(sessionId))}
+        />
+      )}
+    </main>
   )
 }

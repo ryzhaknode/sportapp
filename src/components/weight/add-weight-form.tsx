@@ -37,7 +37,7 @@ export const AddWeightForm = () => {
   return (
     <form
       onSubmit={handleSubmit}
-      className="flex flex-col gap-4 rounded-2xl border border-border bg-card p-4"
+      className="flex flex-col gap-4 rounded-2xl bg-card p-4"
     >
       <p className="text-sm font-semibold">Додати запис</p>
       <div className="flex flex-col gap-4">

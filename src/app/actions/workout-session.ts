@@ -2,19 +2,22 @@
 
 import { refresh, revalidatePath } from 'next/cache'
 import { redirect } from 'next/navigation'
-import type { SkipReason, WorkoutTemplateCode } from '@/lib/db/schema'
+import type { BackFeel, LegsFeel, SkipReason, WorkoutTemplateCode } from '@/lib/db/schema'
 import {
   abandonSession,
   addExtraSet,
+  addOptionalExercise,
   adjustRestTimer,
   clearRestTimer,
   completeSet,
+  finishWorkoutEarly,
   finishWorkoutSession,
-  resolveStaleSession,
+  rateExercise,
   saveSessionNote,
   skipExercise,
   skipSet,
   startWorkoutSession,
+  swapExercise,
 } from '@/lib/db/workout-sessions'
 
 const revalidateWorkout = () => {
@@ -34,38 +37,59 @@ const refreshWorkout = () => {
   refresh()
 }
 
-export const actionStartWorkout = async (code: WorkoutTemplateCode, bodyWeightKg: number) => {
-  const sessionId = await startWorkoutSession(code, bodyWeightKg)
+export const actionStartWorkout = async (
+  code: WorkoutTemplateCode,
+  input: { bodyWeightKg: number | null; legsFeel: LegsFeel | null },
+) => {
+  const sessionId = await startWorkoutSession(code, input)
   revalidateWorkout()
-  revalidatePath('/weight')
   redirect(`/workout/${sessionId}`)
 }
 
 export const actionCompleteSet = async (input: {
   setId: number
-  weight: number
+  weight: number | null
   reps: number
   rir: number
 }) => {
-  const result = await completeSet(input)
+  await completeSet(input)
   refreshWorkout()
-  return result
 }
 
 export const actionSkipSet = async (setId: number, reason: SkipReason) => {
-  const sessionId = await skipSet(setId, reason)
+  await skipSet(setId, reason)
   refreshWorkout()
-  return { sessionId }
 }
 
 export const actionSkipExercise = async (exerciseLogId: number, reason: SkipReason) => {
-  const sessionId = await skipExercise(exerciseLogId, reason)
+  await skipExercise(exerciseLogId, reason)
   refreshWorkout()
-  return { sessionId }
+}
+
+export const actionRateExercise = async (
+  exerciseLogId: number,
+  rating: { techniqueClean: boolean; backFeel: BackFeel },
+) => {
+  await rateExercise(exerciseLogId, rating)
+  refreshWorkout()
 }
 
 export const actionAddExtraSet = async (exerciseLogId: number) => {
   await addExtraSet(exerciseLogId)
+  refreshWorkout()
+}
+
+export const actionSwapExercise = async (input: {
+  exerciseLogId: number
+  exerciseId: number
+  permanent: boolean
+}) => {
+  await swapExercise(input)
+  refreshWorkout()
+}
+
+export const actionAddOptionalExercise = async (sessionId: number, slotId: number) => {
+  await addOptionalExercise(sessionId, slotId)
   refreshWorkout()
 }
 
@@ -75,33 +99,27 @@ export const actionClearRestTimer = async (sessionId: number) => {
 }
 
 export const actionAdjustRestTimer = async (sessionId: number, deltaSec: number) => {
-  const endsAt = await adjustRestTimer(sessionId, deltaSec)
+  await adjustRestTimer(sessionId, deltaSec)
   refreshWorkout()
-  return { endsAt }
 }
 
-export const actionFinishWorkout = async (sessionId: number, note?: string) => {
-  const result = await finishWorkoutSession(sessionId, note)
+export const actionFinishWorkout = async (sessionId: number) => {
+  const result = await finishWorkoutSession(sessionId)
   revalidateWorkout()
-  if (result.ok) {
-    redirect(`/workout/${sessionId}/summary`)
-  }
+  if (result.ok) redirect(`/workout/${sessionId}/summary`)
   return result
+}
+
+export const actionFinishWorkoutEarly = async (sessionId: number) => {
+  await finishWorkoutEarly(sessionId)
+  revalidateWorkout()
+  redirect(`/workout/${sessionId}/summary`)
 }
 
 export const actionAbandonSession = async (sessionId: number) => {
   await abandonSession(sessionId)
   revalidateWorkout()
   redirect('/')
-}
-
-export const actionResolveStaleSession = async (sessionId: number) => {
-  const result = await resolveStaleSession(sessionId)
-  revalidateWorkout()
-  if (result.ok) {
-    redirect(`/workout/${sessionId}/summary`)
-  }
-  return result
 }
 
 export const actionSaveSessionNote = async (sessionId: number, note: string) => {

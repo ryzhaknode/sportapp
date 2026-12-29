@@ -1,38 +1,57 @@
 import { describe, expect, it } from 'vitest'
-import {
-  getCycleIndex,
-  getNextWorkoutCode,
-  getProgramCycle,
-  isMatchWithin48h,
-} from '@/lib/program/schedule'
+import { countByRecentWeek, getNextWorkoutCode } from '@/lib/program/schedule'
+import { SEED_EXERCISES, SEED_WORKOUTS } from '@/lib/program/seed'
+import { pluralUk } from '@/lib/utils'
 
-describe('schedule', () => {
-  it('goes A → B → C → A after the last completed workout', () => {
+describe('queue', () => {
+  it('alternates A and B', () => {
     expect(getNextWorkoutCode(null)).toBe('A')
     expect(getNextWorkoutCode('A')).toBe('B')
-    expect(getNextWorkoutCode('B')).toBe('C')
-    expect(getNextWorkoutCode('C')).toBe('A')
+    expect(getNextWorkoutCode('B')).toBe('A')
+  })
+})
+
+describe('countByRecentWeek', () => {
+  it('groups by 7-day blocks ending today and ignores older dates', () => {
+    const dates = ['2026-12-29', '2026-12-23', '2026-12-22', '2026-12-02', '2026-12-01']
+    expect(countByRecentWeek(dates, '2026-12-29')).toEqual([1, 0, 1, 2])
+  })
+})
+
+describe('seeded program', () => {
+  const byKey = new Map(SEED_EXERCISES.map((e) => [e.key, e]))
+
+  it('uses known exercises, each once per workout', () => {
+    for (const w of SEED_WORKOUTS) {
+      const keys = w.slots.map((s) => s.exerciseKey)
+      expect(new Set(keys).size).toBe(keys.length)
+      for (const key of keys) expect(byKey.has(key), key).toBe(true)
+    }
   })
 
-  it('A opens a cycle, B and C belong to the last A', () => {
-    expect(getCycleIndex('A', 0)).toBe(0)
-    expect(getCycleIndex('B', 0)).toBe(0)
-    expect(getCycleIndex('B', 1)).toBe(0)
-    expect(getCycleIndex('C', 1)).toBe(0)
-    expect(getCycleIndex('A', 1)).toBe(1)
-    expect(getCycleIndex('C', 5)).toBe(4)
+  it('keeps gym workouts at 13 planned sets', () => {
+    for (const code of ['A', 'B']) {
+      const slots = SEED_WORKOUTS.find((w) => w.code === code)!.slots
+      expect(slots.filter((s) => !s.optional).reduce((n, s) => n + s.sets, 0)).toBe(13)
+    }
   })
 
-  it('program cycle wraps 1-13', () => {
-    expect(getProgramCycle(0)).toBe(1)
-    expect(getProgramCycle(12)).toBe(13)
-    expect(getProgramCycle(13)).toBe(1)
+  it('offers a replacement for every planned gym exercise', () => {
+    for (const w of SEED_WORKOUTS.filter((x) => x.code !== 'H')) {
+      for (const slot of w.slots.filter((s) => !s.optional)) {
+        const ex = byKey.get(slot.exerciseKey)!
+        const others = SEED_EXERCISES.filter((e) => e.swapGroup === ex.swapGroup && e !== ex)
+        expect(others.length, ex.name).toBeGreaterThan(0)
+      }
+    }
   })
+})
 
-  it('warns about a match within 48 hours', () => {
-    expect(isMatchWithin48h('2026-10-07', '2026-10-06')).toBe(true)
-    expect(isMatchWithin48h('2026-10-08', '2026-10-06')).toBe(false)
-    expect(isMatchWithin48h('2026-10-06', '2026-10-06')).toBe(false)
-    expect(isMatchWithin48h(null, '2026-10-06')).toBe(false)
+describe('pluralUk', () => {
+  it('picks the Ukrainian form', () => {
+    const f = (n: number) => pluralUk(n, 'підхід', 'підходи', 'підходів')
+    expect([1, 2, 5, 11, 12, 21, 24, 111].map(f)).toEqual([
+      'підхід', 'підходи', 'підходів', 'підходів', 'підходів', 'підхід', 'підходи', 'підходів',
+    ])
   })
 })

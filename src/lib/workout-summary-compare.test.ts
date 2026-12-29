@@ -1,26 +1,30 @@
 import { describe, expect, it } from 'vitest'
 import { compareExerciseResult } from '@/lib/workout-summary-compare'
 
-const sets = (weight: number, reps: number[]) => reps.map((r) => ({ weight, reps: r }))
+const sets = (weight: number | null, ...reps: number[]) => reps.map((r) => ({ weight, reps: r }))
 
 describe('compareExerciseResult', () => {
-  it('counts an exercise once when it has both a rep gain and a PR', () => {
-    const result = compareExerciseResult(sets(65, [10, 9, 9]), sets(65, [9, 9, 8]))
-    expect(result.resultTone).toBe('good')
-    expect(result.isPr).toBe(true)
-    expect(result.progressed).toBe(true)
+  it('counts more weight with fewer reps as progress', () => {
+    expect(
+      compareExerciseResult(sets(62.5, 8, 8, 8), sets(60, 12, 12, 12), 'machine', 'reps'),
+    ).toEqual({ label: '+2,5 кг', tone: 'good' })
   })
 
-  it('a PR without a rep gain still counts as progress', () => {
-    const result = compareExerciseResult(sets(70, [8, 7]), sets(65, [9, 9]))
-    expect(result.resultTone).toBe('bad')
-    expect(result.isPr).toBe(true)
-    expect(result.progressed).toBe(true)
+  it('compares reps at the same weight', () => {
+    expect(compareExerciseResult(sets(60, 10, 9), sets(60, 9, 8), 'machine', 'reps')).toEqual({
+      label: '+2 повтори',
+      tone: 'good',
+    })
+    expect(compareExerciseResult(sets(60, 9, 8), sets(60, 10, 9), 'machine', 'reps')).toEqual({
+      label: '−2 повтори',
+      tone: 'neutral',
+    })
   })
 
-  it('same result is not progress', () => {
-    const result = compareExerciseResult(sets(65, [8, 8]), sets(65, [8, 8]))
-    expect(result.resultLabel).toBe('Без змін')
-    expect(result.progressed).toBe(false)
+  it('handles seconds, bands, first and skipped exercises', () => {
+    expect(compareExerciseResult(sets(null, 35), sets(null, 30), 'bodyweight', 'seconds').label).toBe('+5 с')
+    expect(compareExerciseResult(sets(2, 12), sets(1, 20), 'band', 'reps').label).toBe('Тугіша стрічка')
+    expect(compareExerciseResult(sets(60, 8), [], 'machine', 'reps').label).toBe('Перший запис')
+    expect(compareExerciseResult([], sets(60, 8), 'machine', 'reps').label).toBe('Пропущено')
   })
 })

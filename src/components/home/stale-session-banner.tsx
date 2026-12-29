@@ -1,46 +1,46 @@
 'use client'
 
-import { useState } from 'react'
-import { actionAbandonSession, actionResolveStaleSession } from '@/app/actions/workout-session'
+import { useState, useTransition } from 'react'
+import { unstable_rethrow } from 'next/navigation'
+import { actionAbandonSession, actionFinishWorkoutEarly } from '@/app/actions/workout-session'
 import { Button } from '@/components/ui/button'
+import { ACTION_ERROR_MESSAGE } from '@/lib/action-error'
 
-interface StaleSessionBannerProps {
-  sessionId: number
-}
+export const StaleSessionBanner = ({ sessionId }: { sessionId: number }) => {
+  const [pending, startTransition] = useTransition()
+  const [error, setError] = useState<string | null>(null)
 
-export const StaleSessionBanner = ({ sessionId }: StaleSessionBannerProps) => {
-  const [loading, setLoading] = useState(false)
+  const run = (action: (id: number) => Promise<unknown>) => {
+    setError(null)
+    startTransition(async () => {
+      try {
+        await action(sessionId)
+      } catch (e) {
+        unstable_rethrow(e)
+        setError(ACTION_ERROR_MESSAGE)
+      }
+    })
+  }
 
   return (
-    <div className="rounded-2xl border border-orange-500/40 bg-orange-500/10 p-4 text-sm">
-      <p className="font-medium text-orange-200">Незавершене тренування старше 12 год</p>
-      <p className="mt-1 text-muted-foreground">
-        Завершити решту як «немає часу» або видалити сесію.
+    <section className="rounded-2xl bg-card p-4">
+      <h2 className="text-lg font-bold">Є незакрите тренування</h2>
+      <p className="mt-1 text-sm text-muted-foreground">
+        Збережи зроблені підходи, або прибери його з історії.
       </p>
-      <div className="mt-3 flex flex-col gap-2">
-        <Button
-          type="button"
-          className="touch-target h-12"
-          disabled={loading}
-          onClick={async () => {
-            setLoading(true)
-            await actionResolveStaleSession(sessionId)
-          }}
-        >
-          Завершити автоматично
+      <div className="mt-4 flex flex-col gap-2">
+        <Button className="h-14 text-base" disabled={pending} onClick={() => run(actionFinishWorkoutEarly)}>
+          Зберегти зроблене
         </Button>
-        <Button
-          type="button"
-          variant="ghost"
-          disabled={loading}
-          onClick={async () => {
-            setLoading(true)
-            await actionAbandonSession(sessionId)
-          }}
-        >
-          Видалити сесію
+        <Button variant="ghost" className="h-12" disabled={pending} onClick={() => run(actionAbandonSession)}>
+          Не враховувати
         </Button>
       </div>
-    </div>
+      {error && (
+        <p className="mt-2 text-sm text-orange-300" role="alert">
+          {error}
+        </p>
+      )}
+    </section>
   )
 }

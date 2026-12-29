@@ -1,112 +1,100 @@
 import Link from 'next/link'
+import { ChevronRight } from 'lucide-react'
 import { PageMain } from '@/components/layout/page-main'
-import { asc } from 'drizzle-orm'
-import { getDb } from '@/lib/db'
-import { exerciseSlots, exercises, workoutTemplates } from '@/lib/db/schema'
-import { getCompletedSessions } from '@/lib/db/workout-sessions'
-import { Badge } from '@/components/ui/badge'
-import { WORKOUT_CODE_COLORS } from '@/lib/program/types'
-import { cn, formatTimeInAppTz } from '@/lib/utils'
+import { getAllExerciseProgress, getCompletedSessions } from '@/lib/db/workout-sessions'
+import { WORKOUT_CODE_COLORS, WORKOUT_INFO } from '@/lib/program/types'
+import { cn, formatShortDate, parseLocalDate, pluralUk } from '@/lib/utils'
 
 export const dynamic = 'force-dynamic'
 
 export default async function HistoryPage() {
-  const sessions = await getCompletedSessions(40)
-  const db = getDb()
-
-  const templates = await db.select().from(workoutTemplates)
-  const tplMap = new Map(templates.map((t) => [t.id, t.code]))
-
-  const slots = await db
-    .select()
-    .from(exerciseSlots)
-    .orderBy(
-      asc(exerciseSlots.workoutTemplateId),
-      asc(exerciseSlots.sortOrder),
-      asc(exerciseSlots.id),
-    )
-  const allEx = await db.select().from(exercises)
-  const exMap = new Map(allEx.map((e) => [e.id, e.name]))
-
-  const seen = new Set<string>()
-  const exerciseLinks: { slotId: number; name: string; code?: string; archived: boolean }[] = []
-  for (const slot of slots) {
-    const name = exMap.get(slot.exerciseId) ?? '?'
-    const key = `${name}-${slot.workoutTemplateId}`
-    if (seen.has(key)) continue
-    seen.add(key)
-    exerciseLinks.push({
-      slotId: slot.id,
-      name,
-      code: tplMap.get(slot.workoutTemplateId),
-      archived: slot.archived,
-    })
-  }
+  const [sessions, progress] = await Promise.all([getCompletedSessions(), getAllExerciseProgress()])
+  // Most recently trained first.
+  const exercises = [...progress].sort((a, b) =>
+    b.points[b.points.length - 1].date.localeCompare(a.points[a.points.length - 1].date),
+  )
 
   return (
-    <PageMain className="gap-4">
+    <PageMain>
       <header>
-        <h1 className="text-[1.625rem] font-bold leading-tight">Історія</h1>
-        <p className="text-sm text-muted-foreground">Завершені тренування</p>
+        <h1 className="text-[1.75rem] font-bold leading-tight tracking-tight">Прогрес</h1>
       </header>
 
-      <ul className="flex flex-col gap-2">
-        {sessions.map((s) => {
-          const code = tplMap.get(s.workoutTemplateId)
-          const dateLabel = new Date(`${s.date}T12:00:00`).toLocaleDateString('uk-UA', {
-            weekday: 'short',
-            day: 'numeric',
-            month: 'short',
-          })
-          const timeLabel = s.finishedAt ? formatTimeInAppTz(s.finishedAt) : null
+      {sessions.length === 0 ? (
+        <section className="rounded-2xl bg-card p-5">
+          <h2 className="font-semibold">Ще немає завершених тренувань</h2>
+          <p className="mt-1 text-sm text-muted-foreground">
+            Після першого тут з’являться результати кожної вправи й історія.
+          </p>
+          <Link
+            href="/"
+            className="mt-4 flex h-12 items-center justify-center rounded-xl bg-primary font-semibold text-primary-foreground"
+          >
+            До тренування
+          </Link>
+        </section>
+      ) : (
+        <>
+          <section>
+            <h2 className="mb-2 text-lg font-bold">Вправи</h2>
+            <ul className="flex flex-col divide-y divide-border/70 rounded-2xl bg-card">
+              {exercises.map(({ exercise, points }) => {
+                const last = points[points.length - 1]
+                return (
+                  <li key={exercise.id}>
+                    <Link
+                      href={`/history/exercise/${exercise.id}`}
+                      className="flex min-h-16 items-center gap-3 px-4 py-2.5"
+                    >
+                      <span className="min-w-0 flex-1">
+                        <span className="block leading-snug">{exercise.name}</span>
+                        <span className="text-sm tabular-nums text-muted-foreground">
+                          {formatShortDate(last.date)} · {last.result}
+                        </span>
+                      </span>
+                      <ChevronRight className="h-5 w-5 shrink-0 text-muted-foreground" aria-hidden="true" />
+                    </Link>
+                  </li>
+                )
+              })}
+            </ul>
+          </section>
 
-          return (
-            <li key={s.id}>
-              <Link
-                href={`/workout/${s.id}/summary`}
-                className="flex items-center justify-between rounded-xl border border-border bg-card px-4 py-3 transition-colors hover:bg-secondary/50"
-              >
-                <div>
-                  <p className="font-medium">{dateLabel}</p>
-                  <p className="text-xs text-muted-foreground">
-                    Цикл {s.weekNumber} · {s.mode}
-                    {timeLabel ? ` · ${timeLabel}` : ''}
-                  </p>
-                </div>
-                {code && (
-                  <Badge variant="outline" className={cn(WORKOUT_CODE_COLORS[code])}>
-                    {code}
-                  </Badge>
-                )}
-              </Link>
-            </li>
-          )
-        })}
-      </ul>
-
-      {sessions.length === 0 && (
-        <p className="text-center text-sm text-muted-foreground">Ще немає завершених тренувань.</p>
+          <section>
+            <h2 className="mb-2 text-lg font-bold">Тренування</h2>
+            <ul className="flex flex-col divide-y divide-border/70 rounded-2xl bg-card">
+              {sessions.map((s) => (
+                <li key={s.id}>
+                  <Link href={`/workout/${s.id}/summary`} className="flex min-h-16 items-center gap-3 px-4 py-2.5">
+                    <span
+                      className={cn(
+                        'flex h-10 w-10 shrink-0 items-center justify-center rounded-xl text-sm font-bold',
+                        WORKOUT_CODE_COLORS[s.code] ?? 'bg-secondary',
+                      )}
+                    >
+                      {WORKOUT_INFO[s.code]?.short ?? s.code}
+                    </span>
+                    <span className="min-w-0 flex-1">
+                      <span className="block first-letter:uppercase">
+                        {parseLocalDate(s.date).toLocaleDateString('uk-UA', {
+                          weekday: 'short',
+                          day: 'numeric',
+                          month: 'long',
+                        })}
+                      </span>
+                      <span className="block truncate text-sm text-muted-foreground">
+                        {s.doneSets} {pluralUk(s.doneSets, 'підхід', 'підходи', 'підходів')}
+                        {s.note ? ` · ${s.note}` : ''}
+                      </span>
+                    </span>
+                    <ChevronRight className="h-5 w-5 shrink-0 text-muted-foreground" aria-hidden="true" />
+                  </Link>
+                </li>
+              ))}
+            </ul>
+          </section>
+        </>
       )}
-
-      <section className="mt-4">
-        <h2 className="mb-2 text-lg font-semibold">Вправи</h2>
-        <ul className="flex flex-col gap-2">
-          {exerciseLinks.map((l) => (
-            <li key={l.slotId}>
-              <Link
-                href={`/history/exercise/${l.slotId}`}
-                className="block rounded-xl border border-border px-3 py-2 text-sm hover:bg-secondary/50"
-              >
-                {l.name}
-                <span className="text-muted-foreground">
-                  {l.code ? ` · ${l.code}` : ''}
-                  {l.archived ? ' · архів' : ''}
-                </span>
-              </Link>
-            </li>
-          ))}
-        </ul>
-      </section>
     </PageMain>
   )
 }

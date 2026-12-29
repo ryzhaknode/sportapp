@@ -22,15 +22,15 @@ export const BodyWeightChart = ({ data }: BodyWeightChartProps) => {
   const maxY = Math.ceil(Math.max(...data.map((d) => d.weightKg)) + 1)
 
   return (
-    <div className="h-56 w-full rounded-xl border border-border bg-card p-2">
+    <div className="h-56 w-full rounded-2xl bg-card p-2 pt-4">
       <ResponsiveContainer width="100%" height="100%">
         <LineChart data={data}>
-          <CartesianGrid strokeDasharray="3 3" stroke="#27272a" />
-          <XAxis dataKey="label" stroke="#a1a1aa" fontSize={11} />
-          <YAxis domain={[minY, maxY]} stroke="#a1a1aa" fontSize={11} width={36} />
+          <CartesianGrid strokeDasharray="3 3" stroke="#2f333b" />
+          <XAxis dataKey="label" stroke="#a9adb8" fontSize={11} />
+          <YAxis domain={[minY, maxY]} stroke="#a9adb8" fontSize={11} width={36} />
           <Tooltip
             formatter={(value) => [`${value} кг`, 'Вага']}
-            contentStyle={{ background: '#111113', border: '1px solid #27272a' }}
+            contentStyle={{ background: '#191b20', border: '1px solid #2f333b' }}
           />
           <Line
             type="monotone"

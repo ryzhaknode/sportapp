@@ -70,7 +70,7 @@ SELECT * FROM settings;
 .quit
 ```
 
-Після першого відкриття сайту спрацює seed програми A/B/C (`ensureProgramSeeded`).
+Після першого відкриття сайту спрацює seed програми (`ensureProgramSeeded`).
 
 ---
 

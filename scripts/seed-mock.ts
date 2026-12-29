@@ -1,213 +1,85 @@
 /**
- * Demo history: two completed A sessions, last one strong (+1 extra set on bench).
- * Run: npm run seed:mock
+ * Demo history for a local database: seven weeks of irregular workouts.
+ * Replaces all workouts, so it refuses to touch Turso. Run: npm run seed:mock
  */
 import { eq } from 'drizzle-orm'
-import { ensureDbMigrated, getDb } from '../src/lib/db/index'
+import { ensureDbMigrated, getDb, isTurso } from '../src/lib/db/index'
 import { getTemplateByCode } from '../src/lib/db/program'
-import { ensureProgramSeeded, ensureSettings } from '../src/lib/db/seed-program'
-import { getProgressionForSlot } from '../src/lib/db/workout-sessions'
-import {
-  bodyWeightLogs,
-  exerciseLogs,
-  progressionState,
-  restTimers,
-  setLogs,
-  settings,
-  workoutSessions,
-} from '../src/lib/db/schema'
-import { getWeekContext } from '../src/lib/program/week-cycle'
+import { exerciseLogs, setLogs, type WorkoutTemplateCode, workoutSessions } from '../src/lib/db/schema'
+import { switchProgram } from '../src/lib/db/switch-program'
+import { formatDateInAppTz } from '../src/lib/utils'
 
-type SetSeed = { weight: number; reps: number; rir: number; isExtra?: boolean }
-
-const clearWorkoutData = async () => {
-  const db = getDb()
-  await db.delete(restTimers)
-  await db.delete(setLogs)
-  await db.delete(exerciseLogs)
-  await db.delete(workoutSessions)
-  await db.delete(progressionState)
-  await db.delete(bodyWeightLogs)
-}
-
-const insertCompletedA = async (input: {
-  date: string
-  weekNumber: number
-  exerciseSets: SetSeed[][]
-  note: string
-}) => {
-  const db = getDb()
-  const template = await getTemplateByCode('A')
-  if (!template) throw new Error('Template A not found')
-
-  const context = getWeekContext(input.weekNumber, false)
-  const started = `${input.date}T10:00:00.000Z`
-  const finished = `${input.date}T11:15:00.000Z`
-
-  const [session] = await db
-    .insert(workoutSessions)
-    .values({
-      workoutTemplateId: template.id,
-      date: input.date,
-      startedAt: started,
-      finishedAt: finished,
-      weekNumber: input.weekNumber,
-      mode: context.mode,
-      status: 'completed',
-      note: input.note,
-    })
-    .returning()
-
-  await db.insert(bodyWeightLogs).values({
-    date: input.date,
-    weightKg: input.date === '2026-09-29' ? 81.8 : 82.4,
-    sessionId: session.id,
-    createdAt: finished,
-  })
-
-  for (const [i, slot] of template.slots.entries()) {
-    const setData = input.exerciseSets[i] ?? []
-
-    const [log] = await db
-      .insert(exerciseLogs)
-      .values({
-        sessionId: session.id,
-        exerciseSlotId: slot.id,
-        sortOrder: i,
-        status: 'done',
-        suggestedWeight: slot.startWeight,
-        suggestedStatus: 'first',
-      })
-      .returning()
-
-    for (const [si, s] of setData.entries()) {
-      await db.insert(setLogs).values({
-        exerciseLogId: log.id,
-        setIndex: si,
-        weight: s.weight,
-        reps: s.reps,
-        rir: s.rir,
-        status: 'done',
-        isExtra: s.isExtra ?? false,
-        completedAt: finished,
-      })
-    }
-  }
-}
-
-const refreshProgressionState = async () => {
-  const db = getDb()
-  const template = await getTemplateByCode('A')
-  if (!template) return
-
-  for (const slot of template.slots) {
-    const progression = await getProgressionForSlot(slot.id, template.id)
-
-    await db
-      .insert(progressionState)
-      .values({
-        exerciseSlotId: slot.id,
-        currentWeight: progression.suggestedWeight ?? slot.startWeight,
-        stallCount: progression.stallCount,
-        lastStatus: progression.status,
-        updatedAt: new Date().toISOString(),
-      })
-      .onConflictDoUpdate({
-        target: progressionState.exerciseSlotId,
-        set: {
-          currentWeight: progression.suggestedWeight ?? slot.startWeight,
-          stallCount: progression.stallCount,
-          lastStatus: progression.status,
-          updatedAt: new Date().toISOString(),
-        },
-      })
-  }
+/** Days ago → workout, oldest first. */
+const PLAN: [number, WorkoutTemplateCode][] = [
+  [47, 'A'], [43, 'B'], [38, 'A'], [35, 'B'], [29, 'A'], [24, 'H'],
+  [21, 'B'], [17, 'A'], [12, 'B'], [8, 'A'], [3, 'B'],
+]
+const START_WEIGHT: Record<string, number> = {
+  legs: 60, chest: 35, back: 40, shoulders: 6, core: 10, glutes: 1,
 }
 
 const main = async () => {
+  if (isTurso()) throw new Error('Демодані — лише для локальної бази')
   await ensureDbMigrated()
-  await ensureProgramSeeded()
-  await ensureSettings()
-
+  await switchProgram()
   const db = getDb()
-  await db.update(settings).set({ programStartDate: '2026-09-01' }).where(eq(settings.id, 1))
+  const timesDone = new Map<number, number>()
 
-  await clearWorkoutData()
+  for (const [daysAgo, code] of PLAN) {
+    const template = await getTemplateByCode(code)
+    if (!template) throw new Error(`Template ${code} not found`)
+    const started = new Date(Date.now() - daysAgo * 86_400_000)
+    const finished = new Date(started.getTime() + 42 * 60_000)
+    const [session] = await db
+      .insert(workoutSessions)
+      .values({
+        workoutTemplateId: template.id,
+        date: formatDateInAppTz(started),
+        startedAt: started.toISOString(),
+        finishedAt: finished.toISOString(),
+        weekNumber: 1,
+        mode: 'normal',
+        status: 'completed',
+      })
+      .returning()
 
-  await insertCompletedA({
-    date: '2026-09-22',
-    weekNumber: 4,
-    note: 'Мок: базове A',
-    exerciseSets: [
-      [
-        { weight: 70, reps: 7, rir: 2 },
-        { weight: 70, reps: 7, rir: 2 },
-        { weight: 70, reps: 6, rir: 3 },
-      ],
-      [
-        { weight: 65, reps: 9, rir: 2 },
-        { weight: 65, reps: 9, rir: 2 },
-        { weight: 65, reps: 8, rir: 2 },
-        { weight: 65, reps: 8, rir: 3 },
-      ],
-      [
-        { weight: 5, reps: 10, rir: 2 },
-        { weight: 5, reps: 9, rir: 2 },
-        { weight: 5, reps: 9, rir: 2 },
-        { weight: 5, reps: 8, rir: 3 },
-      ],
-      [
-        { weight: 7, reps: 14, rir: 1 },
-        { weight: 7, reps: 13, rir: 1 },
-        { weight: 7, reps: 12, rir: 2 },
-      ],
-      [
-        { weight: 27.5, reps: 10, rir: 1 },
-        { weight: 27.5, reps: 9, rir: 1 },
-        { weight: 27.5, reps: 9, rir: 2 },
-      ],
-    ],
-  })
-
-  await insertCompletedA({
-    date: '2026-09-29',
-    weekNumber: 5,
-    note: 'Мок: сильне A (+1 підхід на жимі)',
-    exerciseSets: [
-      [
-        { weight: 70, reps: 8, rir: 2 },
-        { weight: 70, reps: 9, rir: 2 },
-        { weight: 70, reps: 8, rir: 2 },
-      ],
-      [
-        { weight: 65, reps: 10, rir: 2 },
-        { weight: 65, reps: 10, rir: 2 },
-        { weight: 65, reps: 10, rir: 2 },
-        { weight: 65, reps: 10, rir: 2 },
-        { weight: 65, reps: 8, rir: 2, isExtra: true },
-      ],
-      [
-        { weight: 5, reps: 10, rir: 2 },
-        { weight: 5, reps: 10, rir: 2 },
-        { weight: 5, reps: 10, rir: 2 },
-        { weight: 5, reps: 9, rir: 2 },
-      ],
-      [
-        { weight: 7, reps: 16, rir: 1 },
-        { weight: 7, reps: 15, rir: 1 },
-        { weight: 7, reps: 14, rir: 1 },
-      ],
-      [
-        { weight: 27.5, reps: 11, rir: 1 },
-        { weight: 27.5, reps: 10, rir: 1 },
-        { weight: 27.5, reps: 10, rir: 2 },
-      ],
-    ],
-  })
-
-  await refreshProgressionState()
-
-  console.log('✓ Mock history seeded (2× A). Відкрий головну → «Почати тренування».')
+    for (const [sortOrder, slot] of template.slots.filter((s) => !s.optional).entries()) {
+      const { exercise } = slot
+      const n = timesDone.get(exercise.id) ?? 0
+      timesDone.set(exercise.id, n + 1)
+      // Three sessions to climb the rep range, a fourth to confirm it, then more weight.
+      const stage = n % 4
+      const reps = Math.round(slot.repMin + ((slot.repMax - slot.repMin) * Math.min(stage, 2)) / 2)
+      const base = START_WEIGHT[exercise.muscleGroup] ?? 10
+      const weight =
+        exercise.weightType === 'bodyweight' ? null : base + Math.floor(n / 4) * slot.increment
+      const [log] = await db
+        .insert(exerciseLogs)
+        .values({
+          sessionId: session.id,
+          exerciseSlotId: slot.id,
+          exerciseId: exercise.id,
+          sortOrder,
+          status: 'done',
+          techniqueClean: true,
+          backFeel: 'ok',
+        })
+        .returning()
+      await db.insert(setLogs).values(
+        Array.from({ length: slot.sets }, (_, setIndex) => ({
+          exerciseLogId: log.id,
+          setIndex,
+          weight,
+          reps,
+          rir: 2,
+          status: 'done' as const,
+          completedAt: finished.toISOString(),
+        })),
+      )
+    }
+  }
+  const done = await db.$count(workoutSessions, eq(workoutSessions.status, 'completed'))
+  console.log(`✓ Демоісторія: ${done} тренувань`)
 }
 
 main().catch((e) => {

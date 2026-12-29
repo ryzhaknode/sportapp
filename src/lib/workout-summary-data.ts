@@ -1,120 +1,79 @@
+import { getAllTemplates } from '@/lib/db/program'
 import {
-  loadTemplateHistory,
-  progressionFromHistory,
+  getNextCode,
+  loadExerciseHistory,
+  progressionFor,
   type SessionDetail,
 } from '@/lib/db/workout-sessions'
-import type { SlotHistoryEntry } from '@/lib/progression/history'
-import { calcTonnage, formatWeight } from '@/lib/progression/weight'
-import { compareExerciseResult } from '@/lib/workout-summary-compare'
-import type { WeightType } from '@/lib/program/types'
-import { PROGRESSION_LABELS, type ProgressionStatus } from '@/lib/program/types'
+import { doneSets, performedEntries } from '@/lib/progression/history'
+import { formatSets, formatWeight } from '@/lib/progression/weight'
+import { type ExerciseComparison, compareExerciseResult } from '@/lib/workout-summary-compare'
+import { PROGRESSION_LABELS, WORKOUT_INFO } from '@/lib/program/types'
 
 export interface ExerciseSummaryRow {
+  exerciseId: number
   name: string
-  lastDisplay: string
-  todayDisplay: string
-  resultLabel: string
-  resultTone: 'good' | 'neutral' | 'bad'
-  nextHint: string
-  isPr: boolean
+  today: string | null
+  previous: string | null
+  comparison: ExerciseComparison
+  /** What the next session of this exercise will suggest. */
+  next: string | null
 }
 
 export interface WorkoutSummaryData {
-  templateCode: string
-  durationSec: number
+  title: string
+  date: string
+  durationMin: number
   setCount: number
-  tonnage: number
-  tonnageDelta: number | null
-  progressCount: number
-  totalExercises: number
   rows: ExerciseSummaryRow[]
+  nextTitle: string
+  /** True for the latest session, whose "next" advice is still current. */
+  isLatest: boolean
 }
 
-const formatSets = (sets: { weight: number | null; reps: number | null }[], wt: WeightType): string => {
-  const w = sets[0]?.weight
-  const prefix =
-    w != null ? (wt === 'bodyweight_plus' && w === 0 ? 'BW' : `${w} kg`) : '?'
-  const reps = sets.map((s) => s.reps ?? '—').join(', ')
-  return `${prefix} × ${reps}`
-}
+export const buildWorkoutSummary = async (detail: SessionDetail): Promise<WorkoutSummaryData> => {
+  const { session, exercises } = detail
+  const [history, templates, nextCode] = await Promise.all([
+    loadExerciseHistory(exercises.map((e) => e.exerciseId)),
+    getAllTemplates(),
+    getNextCode(),
+  ])
+  const slots = templates.flatMap((t) => t.slots)
 
-/**
- * Done sets from the last earlier session that did this slot. Rotating slots
- * skip sessions of their workout, so this isn't simply the previous session.
- */
-const previousDoneSets = (
-  entries: SlotHistoryEntry[],
-  session: SessionDetail['session'],
-): SlotHistoryEntry['sets'] => {
-  for (const entry of entries) {
-    const earlier =
-      entry.date < session.date || (entry.date === session.date && entry.sessionId < session.id)
-    if (!earlier) continue
-    const done = entry.sets.filter((s) => s.status === 'done')
-    if (done.length) return done
-  }
-  return []
-}
+  let isLatest = true
+  const rows = exercises.map((ex): ExerciseSummaryRow => {
+    const entries = performedEntries(history.get(ex.exerciseId) ?? [])
+    const index = entries.findIndex((e) => e.sessionId === session.id)
+    const done = index >= 0 ? doneSets(entries[index]) : []
+    // History is newest first: the entry after this session is the one before it in time.
+    const previous = index >= 0 && entries[index + 1] ? doneSets(entries[index + 1]) : []
+    if (index > 0) isLatest = false
 
-export const buildWorkoutSummary = async (
-  detail: SessionDetail,
-): Promise<WorkoutSummaryData | null> => {
-  if (!detail.session.finishedAt) return null
-  const history = await loadTemplateHistory(detail.session.workoutTemplateId)
+    const slot = slots.find((s) => s.id === ex.slotId && s.exerciseId === ex.exerciseId)
+    const progression = done.length && slot ? progressionFor(history, slot, slot.exercise) : null
+    const load = progression ? formatWeight(progression.suggestedWeight, ex.weightType) : ''
 
-  const started = new Date(detail.session.startedAt).getTime()
-  const finished = new Date(detail.session.finishedAt).getTime()
-  const durationSec = Math.max(0, Math.floor((finished - started) / 1000))
-
-  let tonnage = 0
-  let prevTonnage = 0
-  let hasPrev = false
-  let progressCount = 0
-  const rows: ExerciseSummaryRow[] = []
-
-  for (const ex of detail.exercises) {
-    const wt = ex.weightType as WeightType
-    const done = ex.sets.filter((s) => s.status === 'done')
-    tonnage += calcTonnage(done)
-
-    const prevDone = previousDoneSets(history.get(ex.exerciseSlotId) ?? [], detail.session)
-    if (prevDone.length) {
-      hasPrev = true
-      prevTonnage += calcTonnage(prevDone)
+    return {
+      exerciseId: ex.exerciseId,
+      name: ex.name,
+      today: done.length ? formatSets(done, ex.weightType, ex.measure) : null,
+      previous: previous.length ? formatSets(previous, ex.weightType, ex.measure) : null,
+      comparison: compareExerciseResult(done, previous, ex.weightType, ex.measure),
+      next: progression
+        ? `${PROGRESSION_LABELS[progression.status]}${load ? ` · ${load}` : ''}`
+        : null,
     }
+  })
 
-    const { resultLabel, resultTone, isPr, progressed } = compareExerciseResult(done, prevDone)
-    if (progressed) progressCount += 1
-
-    const progression = progressionFromHistory(history, ex.slot)
-
-    const status = progression.status as ProgressionStatus
-    const nextHint =
-      status === 'increase_weight'
-        ? `↑ ${formatWeight(progression.suggestedWeight, wt)}`
-        : status === 'add_reps'
-          ? `${formatWeight(progression.suggestedWeight, wt)}, +reps`
-          : PROGRESSION_LABELS[status]
-
-    rows.push({
-      name: ex.exerciseName,
-      lastDisplay: prevDone.length ? formatSets(prevDone, wt) : '—',
-      todayDisplay: done.length ? formatSets(done, wt) : '—',
-      resultLabel,
-      resultTone,
-      nextHint,
-      isPr,
-    })
-  }
-
+  const started = new Date(session.startedAt).getTime()
+  const finished = new Date(session.finishedAt ?? session.startedAt).getTime()
   return {
-    templateCode: detail.templateCode,
-    durationSec,
-    setCount: detail.exercises.reduce((n, e) => n + e.sets.filter((s) => s.status === 'done').length, 0),
-    tonnage,
-    tonnageDelta: hasPrev ? tonnage - prevTonnage : null,
-    progressCount,
-    totalExercises: detail.exercises.length,
+    title: WORKOUT_INFO[detail.templateCode]?.title ?? 'Тренування',
+    date: session.date,
+    durationMin: Math.max(1, Math.round((finished - started) / 60_000)),
+    setCount: exercises.flatMap((e) => e.sets).filter((s) => s.status === 'done').length,
     rows,
+    nextTitle: WORKOUT_INFO[nextCode].title,
+    isLatest,
   }
 }

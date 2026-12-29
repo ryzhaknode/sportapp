@@ -1,4 +1,6 @@
-import { estimateE1rm, totalReps } from '@/lib/progression/weight'
+import type { Measure, WeightType } from '@/lib/program/types'
+import { hasLoad, totalReps } from '@/lib/progression/weight'
+import { pluralUk } from '@/lib/utils'
 
 interface SetResult {
   weight: number | null
@@ -6,37 +8,42 @@ interface SetResult {
 }
 
 export interface ExerciseComparison {
-  resultLabel: string
-  resultTone: 'good' | 'neutral' | 'bad'
-  isPr: boolean
-  /** More reps than last time or a new e1RM PR — counted once per exercise. */
-  progressed: boolean
+  label: string
+  tone: 'good' | 'neutral'
 }
 
-const bestE1rm = (sets: SetResult[]): number =>
-  Math.max(0, ...sets.map((s) => estimateE1rm(s.weight ?? 0, s.reps ?? 0)))
+const topWeight = (sets: SetResult[]): number => Math.max(0, ...sets.map((s) => s.weight ?? 0))
+const total = (sets: SetResult[]): number => totalReps(sets.map((s) => s.reps ?? 0))
 
+/**
+ * How today compares with last time. Weight is compared first: fewer reps with
+ * more weight is progress. A weaker day is stated plainly, not coloured as a failure.
+ */
 export const compareExerciseResult = (
   done: SetResult[],
-  prevDone: SetResult[],
+  previous: SetResult[],
+  weightType: WeightType,
+  measure: Measure,
 ): ExerciseComparison => {
-  const todayTotal = totalReps(done.map((s) => s.reps ?? 0))
-  const prevTotal = totalReps(prevDone.map((s) => s.reps ?? 0))
+  if (done.length === 0) return { label: 'Пропущено', tone: 'neutral' }
+  if (previous.length === 0) return { label: 'Перший запис', tone: 'neutral' }
 
-  let resultTone: ExerciseComparison['resultTone'] = 'neutral'
-  let resultLabel = 'Без змін'
-  if (todayTotal > prevTotal && prevDone.length) {
-    resultTone = 'good'
-    resultLabel = `+${todayTotal - prevTotal} повторів`
-  } else if (todayTotal < prevTotal && prevDone.length) {
-    resultTone = 'bad'
-    resultLabel = `${todayTotal - prevTotal} повторів`
-  } else if (done.length && !prevDone.length) {
-    resultLabel = 'Перший запис'
+  if (hasLoad(weightType)) {
+    const diff = Math.round((topWeight(done) - topWeight(previous)) * 100) / 100
+    if (diff !== 0) {
+      if (weightType === 'band') {
+        return diff > 0
+          ? { label: 'Тугіша стрічка', tone: 'good' }
+          : { label: 'Легша стрічка', tone: 'neutral' }
+      }
+      const kg = String(Math.abs(diff)).replace('.', ',')
+      return { label: `${diff > 0 ? '+' : '−'}${kg} кг`, tone: diff > 0 ? 'good' : 'neutral' }
+    }
   }
 
-  const todayBest = bestE1rm(done)
-  const isPr = todayBest > 0 && (!prevDone.length || todayBest > bestE1rm(prevDone))
-
-  return { resultLabel, resultTone, isPr, progressed: resultTone === 'good' || isPr }
+  const diff = total(done) - total(previous)
+  if (diff === 0) return { label: 'Як минулого разу', tone: 'neutral' }
+  const n = Math.abs(diff)
+  const unit = measure === 'seconds' ? 'с' : pluralUk(n, 'повтор', 'повтори', 'повторів')
+  return { label: `${diff > 0 ? '+' : '−'}${n} ${unit}`, tone: diff > 0 ? 'good' : 'neutral' }
 }

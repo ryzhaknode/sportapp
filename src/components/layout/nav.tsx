@@ -2,14 +2,14 @@
 
 import Link from 'next/link'
 import { usePathname } from 'next/navigation'
-import { BookOpen, History, Home, Scale, Settings } from 'lucide-react'
+import { BookOpen, Home, Scale, Settings, TrendingUp } from 'lucide-react'
 import { cn } from '@/lib/utils'
 
 const links = [
   { href: '/', label: 'Головна', icon: Home, ariaLabel: 'Головна' },
-  { href: '/history', label: 'Історія', icon: History, ariaLabel: 'Історія тренувань' },
+  { href: '/history', label: 'Прогрес', icon: TrendingUp, ariaLabel: 'Прогрес та історія' },
   { href: '/weight', label: 'Вага', icon: Scale, ariaLabel: 'Вага тіла' },
-  { href: '/program', label: 'План', icon: BookOpen, ariaLabel: 'Програма A/B/C' },
+  { href: '/program', label: 'План', icon: BookOpen, ariaLabel: 'План тренувань' },
   { href: '/settings', label: 'Налаш.', icon: Settings, ariaLabel: 'Налаштування' },
 ] as const
 
@@ -29,7 +29,7 @@ export const Nav = () => {
     >
       <div className="mx-auto flex max-w-lg items-stretch justify-between gap-0.5 px-0.5 pt-1">
         {links.map(({ href, label, icon: Icon, ariaLabel }) => {
-          const active = pathname === href
+          const active = href === '/' ? pathname === '/' : pathname.startsWith(href)
           return (
             <Link
               key={href}

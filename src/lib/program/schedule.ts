@@ -1,40 +1,30 @@
 import type { WorkoutTemplateCode } from '@/lib/db/schema'
-import { CYCLE_LENGTH_WEEKS } from '@/lib/program/seed'
-import { parseLocalDate } from '@/lib/utils'
+import { diffDays } from '@/lib/utils'
+
+export const WORKOUT_CODES: readonly WorkoutTemplateCode[] = ['A', 'B', 'H']
+
+export const isWorkoutCode = (v: unknown): v is WorkoutTemplateCode =>
+  WORKOUT_CODES.includes(v as WorkoutTemplateCode)
 
 /**
- * Workouts go A → B → C → A… whenever they happen: no weekdays, no calendar
- * weeks. One A-B-C round is a cycle; the 13-step program counts cycles.
+ * Gym workouts take turns whenever they happen: no weekdays, no weeks, nothing
+ * to catch up on. `lastGymCode` is the last completed A or B; home workouts
+ * don't move the queue.
  */
-export const WORKOUT_ORDER: readonly WorkoutTemplateCode[] = ['A', 'B', 'C']
+export const getNextWorkoutCode = (lastGymCode: WorkoutTemplateCode | null): 'A' | 'B' =>
+  lastGymCode === 'A' ? 'B' : 'A'
 
-/** The workout after the last completed one (A to begin with). */
-export const getNextWorkoutCode = (lastCode: WorkoutTemplateCode | null): WorkoutTemplateCode =>
-  lastCode
-    ? WORKOUT_ORDER[(WORKOUT_ORDER.indexOf(lastCode) + 1) % WORKOUT_ORDER.length]
-    : 'A'
+export const CONSISTENCY_WEEKS = 4
 
 /**
- * 0-based A-B-C cycle a new session of `code` belongs to, given how many A
- * sessions were completed since the program start. A opens a cycle; B and C
- * belong to the cycle of the last A.
+ * Workouts per 7-day block of the last four weeks, oldest block first; the last
+ * block ends today. A rolling window, so one missed week never resets anything.
  */
-export const getCycleIndex = (code: WorkoutTemplateCode, completedA: number): number =>
-  code === 'A' ? completedA : Math.max(0, completedA - 1)
-
-/** Position of a cycle within the program: 1–13, then again from 1. */
-export const getProgramCycle = (cycleIndex: number): number =>
-  (cycleIndex % CYCLE_LENGTH_WEEKS) + 1
-
-export const daysSince = (fromDate: string, toDate: string): number => {
-  const a = parseLocalDate(fromDate)
-  const b = parseLocalDate(toDate)
-  return Math.round((b.getTime() - a.getTime()) / 86_400_000)
-}
-
-/** The match is later than `date` but less than 48 hours away. */
-export const isMatchWithin48h = (matchDate: string | null, date: string): boolean => {
-  if (!matchDate) return false
-  const hours = (parseLocalDate(matchDate).getTime() - parseLocalDate(date).getTime()) / 3_600_000
-  return hours > 0 && hours < 48
+export const countByRecentWeek = (dates: string[], today: string): number[] => {
+  const weeks = Array<number>(CONSISTENCY_WEEKS).fill(0)
+  for (const date of dates) {
+    const block = Math.floor(diffDays(date, today) / 7)
+    if (block >= 0 && block < CONSISTENCY_WEEKS) weeks[CONSISTENCY_WEEKS - 1 - block] += 1
+  }
+  return weeks
 }

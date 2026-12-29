@@ -1,21 +1,21 @@
 @import "tailwindcss";
 
 :root {
-  --background: #0a0a0b;
+  --background: #0e0f12;
   --foreground: #fafafa;
-  --card: #111113;
+  --card: #191b20;
   --card-foreground: #fafafa;
-  --primary: #fafafa;
-  --primary-foreground: #0a0a0b;
-  --secondary: #1c1c1f;
+  --primary: #fbbf24;
+  --primary-foreground: #1c1300;
+  --secondary: #26292f;
   --secondary-foreground: #fafafa;
-  --muted: #1c1c1f;
-  --muted-foreground: #a1a1aa;
-  --accent: #1c1c1f;
+  --muted: #26292f;
+  --muted-foreground: #a9adb8;
+  --accent: #26292f;
   --accent-foreground: #fafafa;
   --destructive: #ef4444;
   --destructive-foreground: #fafafa;
-  --border: #27272a;
+  --border: #2f333b;
   --ring: #fbbf24;
 }
 
@@ -65,32 +65,16 @@ body[data-overlay-open] .app-bottom-nav {
   pointer-events: none;
 }
 
-.breathing-gradient {
-  background: linear-gradient(
-    135deg,
-    rgba(39, 39, 42, 0.8) 0%,
-    rgba(24, 24, 27, 0.4) 50%,
-    rgba(39, 39, 42, 0.8) 100%
-  );
-  background-size: 200% 200%;
-  animation: breathe 6s ease-in-out infinite;
-}
-
 .touch-target {
   min-height: 3.5rem;
   min-width: 3.5rem;
 }
 
-.sticky-workout-cta {
-  bottom: calc(4.5rem + env(safe-area-inset-bottom, 0px));
-}
-
-@keyframes breathe {
-  0%,
-  100% {
-    background-position: 0% 50%;
-  }
-  50% {
-    background-position: 100% 50%;
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    transition-duration: 0.01ms !important;
+    animation-duration: 0.01ms !important;
   }
 }

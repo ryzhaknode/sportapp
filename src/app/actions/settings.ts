@@ -1,5 +1,6 @@
 'use server'
 
+import { and, asc, eq } from 'drizzle-orm'
 import { revalidatePath } from 'next/cache'
 import { getDb } from '@/lib/db'
 import { updateSettings } from '@/lib/db/settings'
@@ -16,16 +17,11 @@ import {
 } from '@/lib/db/schema'
 
 export const updateSettingsAction = async (input: {
-  programStartDate: string
-  tournamentWeekEnabled: boolean
-  matchDate: string | null
   timerSoundEnabled: boolean
   timerVibrationEnabled: boolean
 }) => {
   await updateSettings(input)
-  revalidatePath('/')
   revalidatePath('/settings')
-  revalidatePath('/program')
 }
 
 export const exportDataAction = async () => {
@@ -45,14 +41,39 @@ export const exportDataAction = async () => {
   }
 }
 
+const csvCell = (v: string | number | boolean | null): string => {
+  const text = v === null ? '' : String(v)
+  return /[",\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text
+}
+
+/** One line per done set. */
 export const exportCsvAction = async (): Promise<string> => {
-  const db = getDb()
-  const sessions = await db.select().from(workoutSessions)
-  const lines = ['session_id,date,week,mode,status,started_at,finished_at']
-  for (const s of sessions) {
-    lines.push(
-      [s.id, s.date, s.weekNumber, s.mode, s.status, s.startedAt, s.finishedAt ?? ''].join(','),
-    )
-  }
-  return lines.join('\n')
+  const rows = await getDb()
+    .select({
+      date: workoutSessions.date,
+      workout: workoutTemplates.code,
+      exercise: exercises.name,
+      set: setLogs.setIndex,
+      weight: setLogs.weight,
+      reps: setLogs.reps,
+      rir: setLogs.rir,
+      techniqueClean: exerciseLogs.techniqueClean,
+      backFeel: exerciseLogs.backFeel,
+    })
+    .from(setLogs)
+    .innerJoin(exerciseLogs, eq(exerciseLogs.id, setLogs.exerciseLogId))
+    .innerJoin(exercises, eq(exercises.id, exerciseLogs.exerciseId))
+    .innerJoin(workoutSessions, eq(workoutSessions.id, exerciseLogs.sessionId))
+    .innerJoin(workoutTemplates, eq(workoutTemplates.id, workoutSessions.workoutTemplateId))
+    .where(and(eq(workoutSessions.status, 'completed'), eq(setLogs.status, 'done')))
+    .orderBy(asc(workoutSessions.id), asc(exerciseLogs.sortOrder), asc(setLogs.setIndex))
+
+  return [
+    'date,workout,exercise,set,weight,reps_or_seconds,rir,technique_clean,back',
+    ...rows.map((r) =>
+      [r.date, r.workout, r.exercise, r.set + 1, r.weight, r.reps, r.rir, r.techniqueClean, r.backFeel]
+        .map(csvCell)
+        .join(','),
+    ),
+  ].join('\n')
 }
