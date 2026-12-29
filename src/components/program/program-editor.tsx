@@ -3,6 +3,8 @@
 import { useState, useTransition } from 'react'
 import { ChevronRight } from 'lucide-react'
 import { replaceSlotExerciseAction, updateSlotAction } from '@/app/actions/program'
+import { TechniqueFigure } from '@/components/technique/technique-figure'
+import { TechniqueGuide } from '@/components/technique/technique-guide'
 import { Button } from '@/components/ui/button'
 import { Sheet } from '@/components/ui/sheet'
 import { ACTION_ERROR_MESSAGE } from '@/lib/action-error'
@@ -10,6 +12,7 @@ import type { SlotPatch, SlotWithExercise, TemplateWithSlots } from '@/lib/db/pr
 import type { Exercise } from '@/lib/db/schema'
 import { WORKOUT_INFO } from '@/lib/program/types'
 import { formatRepRange } from '@/lib/progression/weight'
+import { getTechnique } from '@/lib/technique/guides'
 import { formatDuration, pluralUk } from '@/lib/utils'
 
 interface ProgramEditorProps {
@@ -101,7 +104,10 @@ const SlotSheet = ({
   const [error, setError] = useState<string | null>(null)
   const [pending, startTransition] = useTransition()
 
+  const [showTechnique, setShowTechnique] = useState(false)
+
   const { measure, weightType } = slot.exercise
+  const technique = getTechnique(slot.exercise.name)
   const seconds = measure === 'seconds'
   const repStep = seconds ? 5 : 1
   const patch = (p: Partial<SlotPatch>) => setDraft((d) => ({ ...d, ...p }))
@@ -118,8 +124,30 @@ const SlotSheet = ({
     })
   }
 
+  if (showTechnique && technique) {
+    return (
+      <Sheet title={slot.exercise.name} onClose={onClose}>
+        <TechniqueGuide guide={technique} />
+        <Button variant="secondary" className="h-12" onClick={() => setShowTechnique(false)}>
+          До налаштувань вправи
+        </Button>
+      </Sheet>
+    )
+  }
+
   return (
     <Sheet title={slot.exercise.name} onClose={onClose}>
+      {technique && (
+        <button
+          type="button"
+          onClick={() => setShowTechnique(true)}
+          className="flex items-center gap-3 rounded-xl bg-secondary p-2 pr-3 text-left"
+        >
+          <TechniqueFigure drawing={technique.drawing} step="load" className="h-12 w-20 shrink-0" />
+          <span className="flex-1 font-medium">Як робити</span>
+          <ChevronRight className="h-5 w-5 text-muted-foreground" aria-hidden="true" />
+        </button>
+      )}
       <Stepper label="Підходи" value={draft.sets} step={1} min={1} max={8} onChange={(sets) => patch({ sets })} />
       <Stepper
         label={seconds ? 'Секунд від' : 'Повторів від'}

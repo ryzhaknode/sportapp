@@ -2,9 +2,11 @@ import Link from 'next/link'
 import { notFound } from 'next/navigation'
 import { ExerciseChart } from '@/components/history/exercise-chart'
 import { PageMain } from '@/components/layout/page-main'
+import { TechniqueGuide } from '@/components/technique/technique-guide'
 import { getExerciseById } from '@/lib/db/program'
 import { getAllExerciseProgress } from '@/lib/db/workout-sessions'
 import { hasLoad } from '@/lib/progression/weight'
+import { getTechnique } from '@/lib/technique/guides'
 import { formatShortDate } from '@/lib/utils'
 
 export const dynamic = 'force-dynamic'
@@ -21,6 +23,7 @@ export default async function ExerciseHistoryPage({
 
   const progress = (await getAllExerciseProgress()).find((p) => p.exercise.id === exerciseId)
   const points = progress?.points ?? []
+  const technique = getTechnique(exercise.name)
   const weighted = hasLoad(exercise.weightType) && exercise.weightType !== 'band'
   const metric = weighted
     ? 'Оцінка сили, кг'
@@ -78,10 +81,10 @@ export default async function ExerciseHistoryPage({
         </ul>
       )}
 
-      {exercise.cue && (
-        <section>
-          <h2 className="font-semibold">Техніка</h2>
-          <p className="mt-1 text-[15px] leading-relaxed text-muted-foreground">{exercise.cue}</p>
+      {technique && (
+        <section className="rounded-2xl bg-card p-4">
+          <h2 className="mb-4 text-lg font-bold">Техніка</h2>
+          <TechniqueGuide guide={technique} />
         </section>
       )}
     </PageMain>
