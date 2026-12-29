@@ -1,12 +1,5 @@
-import type { ExerciseSlot, SessionMode } from '@/lib/db/schema'
-import type { WeightType } from '@/lib/program/types'
-import { countsTowardProgression } from '@/lib/program/week-cycle'
-import type {
-  ExerciseLogSnapshot,
-  ProgressionHistoryEntry,
-  ProgressionResult,
-} from '@/lib/progression/evaluate'
-import { formatLastTimeDisplay } from '@/lib/workout-last-display'
+import type { BackFeel } from '@/lib/db/schema'
+import type { ProgressionHistoryEntry, ProgressionResult } from '@/lib/progression/evaluate'
 
 export interface HistorySet {
   setIndex: number
@@ -21,44 +14,36 @@ export interface HistorySet {
 export interface HistoryRow {
   sessionId: number
   date: string
-  mode: SessionMode
   logId: number
-  slotId: number
+  exerciseId: number
   logStatus: string
-  suggestedWeight: number | null
+  techniqueClean: boolean | null
+  backFeel: BackFeel | null
   set: HistorySet | null
 }
 
-/** A slot's log in one completed session, with its sets ordered by setIndex. */
-export interface SlotHistoryEntry {
+/** An exercise's log in one completed session, with its sets ordered by setIndex. */
+export interface ExerciseHistoryEntry {
   sessionId: number
   date: string
-  mode: SessionMode
   logStatus: string
-  suggestedWeight: number | null
+  techniqueClean: boolean | null
+  backFeel: BackFeel | null
   sets: HistorySet[]
 }
 
-/** Completed history per exercise slot, newest session first. */
-export type SlotHistory = Map<number, SlotHistoryEntry[]>
-
-export interface LastSetValues {
-  weight: number
-  reps: number
-  rir: number
-}
-
 /**
- * Groups the flat join rows by slot, keeping the rows' session order. A session
- * contributes one log per slot (the first one seen), like the per-session
- * `.limit(1)` lookups this replaces.
+ * Completed history per exercise, newest session first. Keyed by the exercise,
+ * not by its slot: a replacement keeps its own progress wherever it is done.
  */
-export const groupHistoryBySlot = (rows: HistoryRow[]): SlotHistory => {
-  const bySlot: SlotHistory = new Map()
-  const entryByKey = new Map<string, { logId: number; entry: SlotHistoryEntry }>()
+export type ExerciseHistory = Map<number, ExerciseHistoryEntry[]>
+
+export const groupHistoryByExercise = (rows: HistoryRow[]): ExerciseHistory => {
+  const byExercise: ExerciseHistory = new Map()
+  const entryByKey = new Map<string, { logId: number; entry: ExerciseHistoryEntry }>()
 
   for (const row of rows) {
-    const key = `${row.sessionId}:${row.slotId}`
+    const key = `${row.sessionId}:${row.exerciseId}`
     let found = entryByKey.get(key)
     if (!found) {
       found = {
@@ -66,16 +51,16 @@ export const groupHistoryBySlot = (rows: HistoryRow[]): SlotHistory => {
         entry: {
           sessionId: row.sessionId,
           date: row.date,
-          mode: row.mode,
           logStatus: row.logStatus,
-          suggestedWeight: row.suggestedWeight,
+          techniqueClean: row.techniqueClean,
+          backFeel: row.backFeel,
           sets: [],
         },
       }
       entryByKey.set(key, found)
-      const list = bySlot.get(row.slotId)
+      const list = byExercise.get(row.exerciseId)
       if (list) list.push(found.entry)
-      else bySlot.set(row.slotId, [found.entry])
+      else byExercise.set(row.exerciseId, [found.entry])
     }
     if (row.logId === found.logId && row.set) found.entry.sets.push(row.set)
   }
@@ -83,105 +68,52 @@ export const groupHistoryBySlot = (rows: HistoryRow[]): SlotHistory => {
   for (const { entry } of entryByKey.values()) {
     entry.sets.sort((a, b) => a.setIndex - b.setIndex)
   }
-  return bySlot
+  return byExercise
 }
 
-const buildLogSnapshot = (
-  weight: number,
-  sets: { weight: number | null; reps: number | null; rir: number | null; status: string }[],
-): ExerciseLogSnapshot | null => {
-  const done = sets.filter(
-    (s) => s.status === 'done' && s.reps != null && s.rir != null && s.weight != null,
-  )
-  if (done.length === 0) return null
-  const w = weight ?? done[0].weight!
-  return {
-    weight: w,
-    sets: done.map((s) => ({
-      weight: s.weight!,
-      reps: s.reps!,
-      rir: s.rir!,
-      status: 'done' as const,
-    })),
-  }
-}
+export const doneSets = (entry: ExerciseHistoryEntry): HistorySet[] =>
+  entry.sets.filter((s) => s.status === 'done' && s.reps != null)
 
-/** History that feeds weight progression: normal-week, non-skipped logs only. */
+/** Sessions where at least one set of the exercise was done. */
+export const performedEntries = (entries: ExerciseHistoryEntry[]): ExerciseHistoryEntry[] =>
+  entries.filter((e) => e.logStatus !== 'skipped' && doneSets(e).length > 0)
+
 export const toProgressionHistory = (
-  entries: SlotHistoryEntry[],
-  slot: Pick<ExerciseSlot, 'startWeight'>,
-): ProgressionHistoryEntry[] => {
-  const history: ProgressionHistoryEntry[] = []
-
-  for (const entry of entries) {
-    if (!countsTowardProgression(entry.mode)) continue
-    if (entry.logStatus === 'skipped') continue
-
-    const plannedSets = entry.sets.filter((s) => !s.isExtra)
-    const doneSets = plannedSets.filter((s) => s.status === 'done')
-    const weight =
-      doneSets.find((s) => s.weight != null)?.weight ??
-      entry.suggestedWeight ??
-      slot.startWeight ??
-      0
-
-    const snap = buildLogSnapshot(weight, doneSets)
-    if (snap) history.push({ date: entry.date, snapshot: snap, targetSets: plannedSets.length })
-  }
-
-  return history
-}
-
-/** Planned sets from the latest session that has any done, to prefill a new session. */
-export const pickLastCompletedSets = (entries: SlotHistoryEntry[]): LastSetValues[] | null => {
-  for (const entry of entries) {
-    if (entry.logStatus === 'skipped') continue
-
-    const done = entry.sets.filter(
-      (s) => s.status === 'done' && !s.isExtra && s.reps != null && s.weight != null,
-    )
-    if (done.length === 0) continue
-
-    return done.map((s) => ({
-      weight: s.weight!,
-      reps: s.reps!,
-      rir: s.rir ?? 2,
-    }))
-  }
-  return null
-}
+  entries: ExerciseHistoryEntry[],
+): ProgressionHistoryEntry[] =>
+  performedEntries(entries).flatMap((entry) => {
+    const planned = entry.sets.filter((s) => !s.isExtra)
+    const done = planned.filter((s) => s.status === 'done' && s.reps != null)
+    if (done.length === 0) return []
+    return [
+      {
+        date: entry.date,
+        weight: done[0].weight ?? 0,
+        sets: done.map((s) => ({ reps: s.reps!, rir: s.rir ?? 0 })),
+        targetSets: planned.length,
+        techniqueClean: entry.techniqueClean,
+        backFeel: entry.backFeel,
+      },
+    ]
+  })
 
 /**
- * Prefill for planned set `setIndex` of a new session. A weight change resets
- * the set to the progression's new weight at repMin; otherwise repeat what was
- * done last time (falling back to the progression's suggestion).
+ * Prefill for planned set `setIndex` of a new session. When the weight stays,
+ * repeat what was done last time; when it changes, start from the suggestion.
  */
 export const prefillSetValues = (
   setIndex: number,
-  lastSets: LastSetValues[] | null,
-  progression: Pick<ProgressionResult, 'status' | 'suggestedWeight' | 'suggestedRepTarget'>,
-  defaults: { startWeight: number | null; rirMin: number },
+  last: ProgressionHistoryEntry | undefined,
+  progression: Pick<ProgressionResult, 'suggestedWeight' | 'suggestedRepTarget' | 'status'>,
+  defaultRir: number,
 ): { weight: number | null; reps: number; rir: number } => {
-  const fallbackWeight = progression.suggestedWeight ?? defaults.startWeight
-  const fromLast = lastSets?.[setIndex] ?? lastSets?.[lastSets.length - 1]
-  const rir = fromLast?.rir ?? defaults.rirMin
-
-  if (progression.status === 'increase_weight' || progression.status === 'decrease_weight') {
-    return { weight: fallbackWeight, reps: progression.suggestedRepTarget, rir }
-  }
+  const sameLoad = last != null && last.weight === progression.suggestedWeight
+  const repeatReps =
+    sameLoad && progression.status !== 'return' && progression.status !== 'decrease_weight'
+  const lastSet = last?.sets[setIndex] ?? last?.sets[last.sets.length - 1]
   return {
-    weight: fromLast?.weight ?? fallbackWeight,
-    reps: fromLast?.reps ?? progression.suggestedRepTarget,
-    rir,
+    weight: progression.suggestedWeight,
+    reps: repeatReps && lastSet ? lastSet.reps : progression.suggestedRepTarget,
+    rir: defaultRir,
   }
-}
-
-/** "Last time" line from the latest session where the exercise wasn't skipped. */
-export const pickLastTimeDisplay = (
-  entries: SlotHistoryEntry[],
-  weightType: WeightType,
-): string | null => {
-  const entry = entries.find((e) => e.logStatus !== 'skipped')
-  if (!entry) return null
-  return formatLastTimeDisplay(entry.sets, weightType)
 }

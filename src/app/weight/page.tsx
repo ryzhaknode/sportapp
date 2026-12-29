@@ -18,7 +18,7 @@ export default async function WeightPage() {
         <p className="text-sm leading-snug text-muted-foreground">
           {latest != null
             ? `Останній запис: ${latest} кг`
-            : 'Перед кожним тренуванням зважуйся — запис зʼявиться тут.'}
+            : 'Додай перший запис нижче або введи вагу на старті тренування.'}
         </p>
       </header>
 
@@ -27,7 +27,7 @@ export default async function WeightPage() {
           <BodyWeightChart data={chartData} />
         ) : (
           <div className="rounded-2xl border border-dashed border-border bg-card/40 px-4 py-5 text-center text-sm leading-relaxed text-muted-foreground">
-            Ще немає даних. Почни тренування з головної — спочатку введеш вагу.
+            Графік з’явиться після першого запису.
           </div>
         )}
 
@@ -47,7 +47,7 @@ export default async function WeightPage() {
               return (
                 <li
                   key={e.id}
-                  className="flex items-center justify-between gap-3 rounded-2xl border border-border bg-card px-4 py-3.5 text-sm"
+                  className="flex items-center justify-between gap-3 rounded-2xl bg-card px-4 py-3.5 text-sm"
                 >
                   <div className="min-w-0">
                     <p className="font-medium">{dateLabel}</p>
@@ -60,9 +60,9 @@ export default async function WeightPage() {
                     {e.sessionId && (
                       <Link
                         href={`/workout/${e.sessionId}/summary`}
-                        className="text-xs text-amber-400 hover:underline"
+                        className="-my-2 flex min-h-11 items-center text-xs text-amber-300 hover:underline"
                       >
-                        A/B/C
+                        Тренування
                       </Link>
                     )}
                   </div>

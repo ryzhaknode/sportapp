@@ -14,11 +14,11 @@ const geistMono = Geist_Mono({
 })
 
 export const metadata: Metadata = {
-  title: 'Gym ABC Tracker',
-  description: 'Трекер гіпертрофії A/B/C — прогресія ваги та повторів',
+  title: 'Тренування',
+  description: 'Два короткі тренування по черзі, прогрес без календаря',
   appleWebApp: {
     capable: true,
-    title: 'Gym ABC',
+    title: 'Тренування',
     statusBarStyle: 'black-translucent',
   },
   icons: {
@@ -28,7 +28,7 @@ export const metadata: Metadata = {
 }
 
 export const viewport: Viewport = {
-  themeColor: '#0a0a0b',
+  themeColor: '#0e0f12',
   colorScheme: 'dark',
   width: 'device-width',
   initialScale: 1,

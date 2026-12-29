@@ -1,176 +1,112 @@
 import { describe, expect, it } from 'vitest'
-import { evaluateProgression, evaluateProgressionHistory } from '@/lib/progression/evaluate'
+import {
+  evaluateProgression,
+  type ProgressionHistoryEntry,
+  type ProgressionParams,
+} from '@/lib/progression/evaluate'
 
-const slot = {
-  repMin: 6,
-  repMax: 10,
-  rirMin: 1,
-  rirMax: 2,
-  startWeight: 65,
+const params: ProgressionParams = {
+  repMin: 8,
+  repMax: 12,
+  rirMin: 2,
+  startWeight: null,
   increment: 2.5,
+  weightType: 'machine',
 }
+const TODAY = '2026-12-29'
 
-describe('evaluateProgression', () => {
-  it('scenario 1: all top reps with RIR → increase weight', () => {
-    const lastLog = {
-      weight: 65,
-      sets: [
-        { weight: 65, reps: 10, rir: 2, status: 'done' as const },
-        { weight: 65, reps: 10, rir: 2, status: 'done' as const },
-        { weight: 65, reps: 10, rir: 2, status: 'done' as const },
-        { weight: 65, reps: 10, rir: 2, status: 'done' as const },
-      ],
-    }
-    const result = evaluateProgression({
-      slot,
-      lastLog,
-      prevLog: null,
-      stallCount: 0,
-      daysSinceLastSession: 3,
-      targetSets: 4,
+const entry = (
+  date: string,
+  reps: number[],
+  over: Partial<ProgressionHistoryEntry> & { rir?: number } = {},
+): ProgressionHistoryEntry => {
+  const { rir = 2, ...rest } = over
+  return {
+    date,
+    weight: 60,
+    sets: reps.map((r) => ({ reps: r, rir })),
+    targetSets: 3,
+    techniqueClean: true,
+    backFeel: 'ok',
+    ...rest,
+  }
+}
+const top = [12, 12, 12]
+const run = (history: ProgressionHistoryEntry[], p: Partial<ProgressionParams> = {}) =>
+  evaluateProgression({ ...params, ...p }, history, TODAY)
+
+describe('adding weight', () => {
+  it('needs two clean sessions in a row at the top of the range', () => {
+    expect(run([entry('2026-12-25', top)])).toMatchObject({ status: 'repeat', suggestedWeight: 60 })
+    expect(run([entry('2026-12-25', top), entry('2026-12-20', top)])).toMatchObject({
+      status: 'increase_weight',
+      suggestedWeight: 62.5,
+      suggestedRepTarget: 8,
     })
-    expect(result.status).toBe('increase_weight')
-    expect(result.suggestedWeight).toBe(67.5)
   })
 
-  it('scenario 3: stall twice → decrease weight', () => {
-    const lastLog = {
-      weight: 65,
-      sets: [
-        { weight: 65, reps: 8, rir: 2, status: 'done' as const },
-        { weight: 65, reps: 8, rir: 2, status: 'done' as const },
-        { weight: 65, reps: 7, rir: 2, status: 'done' as const },
-        { weight: 65, reps: 6, rir: 2, status: 'done' as const },
-      ],
-    }
-    const prevLog = {
-      weight: 65,
-      sets: [
-        { weight: 65, reps: 8, rir: 2, status: 'done' as const },
-        { weight: 65, reps: 8, rir: 2, status: 'done' as const },
-        { weight: 65, reps: 7, rir: 2, status: 'done' as const },
-        { weight: 65, reps: 6, rir: 2, status: 'done' as const },
-      ],
-    }
-    const result = evaluateProgression({
-      slot,
-      lastLog,
-      prevLog,
-      stallCount: 1,
-      daysSinceLastSession: 3,
-      targetSets: 4,
-    })
-    expect(result.status).toBe('decrease_weight')
-    expect(result.suggestedWeight).toBe(57.5)
+  it('still happens with one workout a week, when an exercise returns every 14 days', () => {
+    expect(run([entry('2026-12-15', top), entry('2026-12-01', top)]).status).toBe('increase_weight')
   })
 
-  it('scenario 12: 14+ days → repeat', () => {
-    const lastLog = {
-      weight: 65,
-      sets: [{ weight: 65, reps: 10, rir: 2, status: 'done' as const }],
-    }
-    const result = evaluateProgression({
-      slot,
-      lastLog,
-      prevLog: null,
-      stallCount: 0,
-      daysSinceLastSession: 20,
-      targetSets: 4,
-    })
-    expect(result.status).toBe('repeat')
+  it.each([
+    ['sloppy technique', { techniqueClean: false }],
+    ['no rating', { techniqueClean: null }],
+    ['no reps in reserve', { rir: 1 }],
+    ['a different weight', { weight: 57.5 }],
+    ['a sore back', { backFeel: 'mild' as const }],
+  ])('is held back by %s in the earlier session', (_, over) => {
+    expect(run([entry('2026-12-25', top), entry('2026-12-20', top, over)]).status).toBe('repeat')
   })
 
-  it('a longer maxGapDays (rotating slot) keeps progressing after 20 days', () => {
-    const lastLog = {
-      weight: 65,
-      sets: Array.from({ length: 4 }, () => ({ weight: 65, reps: 10, rir: 2, status: 'done' as const })),
-    }
-    const input = { slot, lastLog, prevLog: null, stallCount: 0, targetSets: 4, maxGapDays: 28 }
-    expect(evaluateProgression({ ...input, daysSinceLastSession: 20 }).status).toBe('increase_weight')
-    const afterBreak = evaluateProgression({ ...input, daysSinceLastSession: 29 })
-    expect(afterBreak.status).toBe('repeat')
-    expect(afterBreak.hint).toContain('28 днів')
+  it('is held back by sloppy technique last time', () => {
+    const history = [entry('2026-12-25', top, { techniqueClean: false }), entry('2026-12-20', top)]
+    expect(run(history).status).toBe('repeat')
+  })
+
+  it('stops at the hardest band and never adds weight to bodyweight exercises', () => {
+    const at = (weight: number) => [entry('2026-12-25', top, { weight }), entry('2026-12-20', top, { weight })]
+    const band = { weightType: 'band' as const, increment: 1 }
+    expect(run(at(1), band)).toMatchObject({ status: 'increase_weight', suggestedWeight: 2 })
+    expect(run(at(3), band)).toMatchObject({ status: 'repeat', suggestedWeight: 3 })
+    expect(run(at(0), { weightType: 'bodyweight', increment: 0 }).status).toBe('repeat')
   })
 })
 
-const sessionSets = (weight: number, reps: number[]) => ({
-  weight,
-  sets: reps.map((r) => ({ weight, reps: r, rir: 2, status: 'done' as const })),
+describe('taking weight off', () => {
+  it('eases off when the back was felt, more so when it hurt', () => {
+    expect(run([entry('2026-12-25', top, { backFeel: 'mild' })])).toMatchObject({
+      status: 'decrease_weight',
+      suggestedWeight: 55,
+    })
+    expect(run([entry('2026-12-25', top, { backFeel: 'pain' })])).toMatchObject({
+      status: 'decrease_weight',
+      suggestedWeight: 47.5,
+    })
+  })
+
+  it.each([
+    ['2026-12-08', 'add_reps', 60], // 21 days
+    ['2026-12-07', 'return', 55], // 22 days
+    ['2026-11-16', 'return', 50], // 43 days
+  ])('after a break since %s → %s at %d kg', (date, status, weight) => {
+    expect(run([entry(date, [10, 10, 9])])).toMatchObject({ status, suggestedWeight: weight })
+  })
+
+  it('steps back after three sessions without progress', () => {
+    const same = ['2026-12-25', '2026-12-20', '2026-12-15'].map((d) => entry(d, [9, 9, 9]))
+    expect(run(same.slice(0, 2)).status).toBe('add_reps')
+    expect(run(same)).toMatchObject({ status: 'decrease_weight', suggestedWeight: 55 })
+  })
 })
 
-describe('evaluateProgressionHistory', () => {
-  it('3 identical sessions at the same weight → decrease weight', () => {
-    const stalled = sessionSets(65, [8, 8, 7, 6])
-    const result = evaluateProgressionHistory({
-      slot,
-      history: [
-        { date: '2026-10-12', snapshot: stalled, targetSets: 4 },
-        { date: '2026-10-05', snapshot: stalled, targetSets: 4 },
-        { date: '2026-09-28', snapshot: stalled, targetSets: 4 },
-      ],
-      today: '2026-10-15',
+describe('otherwise', () => {
+  it('starts easy, adds reps, repeats an incomplete session', () => {
+    expect(run([])).toMatchObject({ status: 'first', suggestedWeight: null })
+    expect(run([entry('2026-12-25', [10, 9, 9])])).toMatchObject({
+      status: 'add_reps',
+      suggestedRepTarget: 11,
     })
-    expect(result.status).toBe('decrease_weight')
-    expect(result.suggestedWeight).toBe(57.5)
-  })
-
-  it('2 identical sessions only add reps', () => {
-    const stalled = sessionSets(65, [8, 8, 7, 6])
-    const result = evaluateProgressionHistory({
-      slot,
-      history: [
-        { date: '2026-10-12', snapshot: stalled, targetSets: 4 },
-        { date: '2026-10-05', snapshot: stalled, targetSets: 4 },
-      ],
-      today: '2026-10-15',
-    })
-    expect(result.status).toBe('add_reps')
-    expect(result.stallCount).toBe(1)
-  })
-
-  it('rep progress between sessions resets the stall', () => {
-    const result = evaluateProgressionHistory({
-      slot,
-      history: [
-        { date: '2026-10-12', snapshot: sessionSets(65, [8, 8, 7, 7]), targetSets: 4 },
-        { date: '2026-10-05', snapshot: sessionSets(65, [8, 8, 7, 6]), targetSets: 4 },
-        { date: '2026-09-28', snapshot: sessionSets(65, [8, 8, 7, 6]), targetSets: 4 },
-      ],
-      today: '2026-10-15',
-    })
-    expect(result.status).toBe('add_reps')
-    expect(result.stallCount).toBe(0)
-  })
-
-  it('uses each session’s own planned set count, not the upcoming one', () => {
-    // Last session was an extra-set week (5 planned, 5 done); the next week is back to 4.
-    const result = evaluateProgressionHistory({
-      slot,
-      history: [
-        { date: '2026-10-12', snapshot: sessionSets(65, [9, 9, 8, 8, 7]), targetSets: 5 },
-        { date: '2026-10-05', snapshot: sessionSets(65, [9, 8, 8, 7, 7]), targetSets: 5 },
-      ],
-      today: '2026-10-15',
-    })
-    expect(result.status).toBe('add_reps')
-  })
-
-  it('an extra set does not count as a stall when the next week has fewer sets', () => {
-    const result = evaluateProgressionHistory({
-      slot,
-      history: [
-        { date: '2026-10-12', snapshot: sessionSets(65, [9, 9, 8, 8]), targetSets: 4 },
-        { date: '2026-10-05', snapshot: sessionSets(65, [9, 8, 8, 7, 7]), targetSets: 5 },
-      ],
-      today: '2026-10-15',
-    })
-    expect(result.status).toBe('add_reps')
-    expect(result.stallCount).toBe(0)
-  })
-
-  it('no history → first', () => {
-    const result = evaluateProgressionHistory({ slot, history: [], today: '2026-10-15' })
-    expect(result.status).toBe('first')
-    expect(result.suggestedWeight).toBe(65)
+    expect(run([entry('2026-12-25', [12, 12])]).status).toBe('repeat')
   })
 })

@@ -25,14 +25,33 @@ export const exercises = sqliteTable('exercises', {
   name: text('name').notNull(),
   muscleGroup: text('muscle_group').notNull(),
   weightType: text('weight_type', {
-    enum: ['barbell', 'dumbbell_per_hand', 'bodyweight_plus', 'cable', 'machine'],
+    enum: [
+      'barbell',
+      'dumbbell_per_hand',
+      'bodyweight_plus',
+      'cable',
+      'machine',
+      'bodyweight',
+      'band',
+    ],
   }).notNull(),
+  /** What `set_logs.reps` counts for this exercise. */
+  measure: text('measure', { enum: ['reps', 'seconds'] }).notNull().default('reps'),
+  perSide: integer('per_side', { mode: 'boolean' }).notNull().default(false),
+  /** Short technique reminder shown during the workout. */
+  cue: text('cue'),
+  /** Exercises of one group can replace each other. */
+  swapGroup: text('swap_group'),
+  /** Defaults used when the exercise replaces another one in a slot. */
+  repMin: integer('rep_min'),
+  repMax: integer('rep_max'),
+  increment: real('increment'),
 })
 
 export const workoutTemplates = sqliteTable('workout_templates', {
   id: integer('id').primaryKey({ autoIncrement: true }),
   programId: integer('program_id').notNull(),
-  code: text('code', { enum: ['A', 'B', 'C'] }).notNull(),
+  code: text('code', { enum: ['A', 'B', 'H'] }).notNull(),
   sortOrder: integer('sort_order').notNull(),
 })
 
@@ -53,12 +72,14 @@ export const exerciseSlots = sqliteTable('exercise_slots', {
   twelveWeekTargetMin: real('twelve_week_target_min'),
   twelveWeekTargetMax: real('twelve_week_target_max'),
   targetReps: integer('target_reps').default(6),
-  /** Slots of one template with the same group take turns, one of them per A-B-C cycle. */
+  /** Unused since the two-workout program (kept: columns are only ever added). */
   rotationGroup: text('rotation_group'),
-  /** Rotation phase (0/1, see getRotationPhase) of the A-B-C cycles a rotating slot runs in. */
+  /** Unused, see rotationGroup. */
   rotationPhase: integer('rotation_phase'),
   /** Removed from the program; kept so past logs still resolve their exercise. */
   archived: integer('archived', { mode: 'boolean' }).notNull().default(false),
+  /** Not part of a new session; can be added to it by hand. */
+  optional: integer('optional', { mode: 'boolean' }).notNull().default(false),
 })
 
 export const workoutSessions = sqliteTable('workout_sessions', {
@@ -67,11 +88,13 @@ export const workoutSessions = sqliteTable('workout_sessions', {
   date: text('date').notNull(),
   startedAt: text('started_at').notNull(),
   finishedAt: text('finished_at'),
-  /** Program cycle 1–13 (an A-B-C round, not a calendar week; the name is historical). */
+  /** Unused since the two-workout program: always 1. */
   weekNumber: integer('week_number').notNull(),
   mode: text('mode', { enum: ['normal', 'deload', 'tournament', 'test'] }).notNull(),
   status: text('status', { enum: ['in_progress', 'completed', 'abandoned'] }).notNull(),
   note: text('note'),
+  /** Answer to "how are the legs today"; tired = one set less for leg exercises. */
+  legsFeel: text('legs_feel', { enum: ['fresh', 'tired'] }),
 }, (t) => [
   index('workout_sessions_template_status_finished_idx').on(
     t.workoutTemplateId,
@@ -89,7 +112,13 @@ export const exerciseLogs = sqliteTable('exercise_logs', {
   skipReason: text('skip_reason'),
   suggestedWeight: real('suggested_weight'),
   suggestedStatus: text('suggested_status'),
+  /** Exercise actually done: the slot's own one or its replacement. */
+  exerciseId: integer('exercise_id'),
+  /** Null until the exercise is rated. */
+  techniqueClean: integer('technique_clean', { mode: 'boolean' }),
+  backFeel: text('back_feel', { enum: ['ok', 'mild', 'pain'] }),
 }, (t) => [
+  index('exercise_logs_exercise_id_idx').on(t.exerciseId),
   index('exercise_logs_session_id_idx').on(t.sessionId),
   index('exercise_logs_exercise_slot_id_idx').on(t.exerciseSlotId),
 ])
@@ -149,7 +178,10 @@ export type ProgressionState = typeof progressionState.$inferSelect
 export type RestTimer = typeof restTimers.$inferSelect
 export type BodyWeightLog = typeof bodyWeightLogs.$inferSelect
 
-export type WorkoutTemplateCode = 'A' | 'B' | 'C'
+/** A and B take turns in the gym; H is the home workout and never moves that queue. */
+export type WorkoutTemplateCode = 'A' | 'B' | 'H'
+export type BackFeel = 'ok' | 'mild' | 'pain'
+export type LegsFeel = 'fresh' | 'tired'
 export type SessionMode = 'normal' | 'deload' | 'tournament' | 'test'
 export type SkipReason =
   | 'equipment_busy'

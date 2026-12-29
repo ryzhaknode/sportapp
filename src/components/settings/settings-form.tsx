@@ -7,36 +7,25 @@ import { exportCsvAction, exportDataAction, updateSettingsAction } from '@/app/a
 import { requestNotificationPermission } from '@/lib/timer-feedback'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
-import { Input } from '@/components/ui/input'
-import { Label } from '@/components/ui/label'
 import { ACTION_ERROR_MESSAGE } from '@/lib/action-error'
 import { todayInAppTz } from '@/lib/utils'
 
-type ErrorSection = 'program' | 'timer' | 'export'
+type ErrorSection = 'timer' | 'export'
 
 const EXPORT_ERROR_MESSAGE = 'Не вдалося експортувати дані. Спробуй ще раз.'
 
 interface SettingsFormProps {
-  programStartDate: string
-  tournamentWeekEnabled: boolean
-  matchDate: string | null
   timerSoundEnabled: boolean
   timerVibrationEnabled: boolean
 }
 
 export const SettingsForm = ({
-  programStartDate,
-  tournamentWeekEnabled,
-  matchDate,
   timerSoundEnabled,
   timerVibrationEnabled,
 }: SettingsFormProps) => {
   const router = useRouter()
   const [pending, startTransition] = useTransition()
   const [form, setForm] = useState({
-    programStartDate,
-    tournamentWeekEnabled,
-    matchDate: matchDate ?? '',
     timerSoundEnabled,
     timerVibrationEnabled,
   })
@@ -49,20 +38,17 @@ export const SettingsForm = ({
       </p>
     ) : null
 
-  const handleSaveSettings = (section: ErrorSection) => {
+  const handleSaveTimer = () => {
     setError(null)
     startTransition(async () => {
       try {
         await updateSettingsAction({
-          programStartDate: form.programStartDate,
-          tournamentWeekEnabled: form.tournamentWeekEnabled,
-          matchDate: form.matchDate || null,
           timerSoundEnabled: form.timerSoundEnabled,
           timerVibrationEnabled: form.timerVibrationEnabled,
         })
         router.refresh()
       } catch {
-        setError({ section, message: ACTION_ERROR_MESSAGE })
+        setError({ section: 'timer', message: ACTION_ERROR_MESSAGE })
       }
     })
   }
@@ -111,73 +97,26 @@ export const SettingsForm = ({
     <div className="flex min-w-0 flex-col gap-6 pb-24">
       <Card>
         <CardHeader>
-          <CardTitle>Програма</CardTitle>
-        </CardHeader>
-        <CardContent className="flex flex-col gap-4">
-          <div className="flex flex-col gap-2">
-            <Label htmlFor="programStartDate">
-              Старт програми: цикли A → B → C рахуються з тренувань від цієї дати
-            </Label>
-            <Input
-              id="programStartDate"
-              type="date"
-              value={form.programStartDate}
-              onChange={(e) => setForm((f) => ({ ...f, programStartDate: e.target.value }))}
-            />
-          </div>
-          <div className="flex flex-col gap-2">
-            <Label htmlFor="matchDate">Дата важливого матчу (опційно)</Label>
-            <Input
-              id="matchDate"
-              type="date"
-              value={form.matchDate}
-              onChange={(e) => setForm((f) => ({ ...f, matchDate: e.target.value }))}
-            />
-          </div>
-          <label className="flex items-center gap-3 text-sm">
-            <input
-              type="checkbox"
-              checked={form.tournamentWeekEnabled}
-              onChange={(e) =>
-                setForm((f) => ({ ...f, tournamentWeekEnabled: e.target.checked }))
-              }
-              className="h-5 w-5 rounded border-border"
-            />
-            Турнірний режим (2 підходи, запас 2–3)
-          </label>
-          <Button
-            onClick={() => handleSaveSettings('program')}
-            disabled={pending}
-            className="touch-target h-12"
-          >
-            Зберегти
-          </Button>
-          {errorFor('program')}
-        </CardContent>
-      </Card>
-
-      <Card>
-        <CardHeader>
           <CardTitle>Таймер</CardTitle>
         </CardHeader>
         <CardContent className="flex flex-col gap-3">
-          <label className="flex items-center gap-3 text-sm">
+          <label className="flex min-h-11 items-center gap-3 text-sm">
             <input
               type="checkbox"
               checked={form.timerSoundEnabled}
               onChange={(e) => setForm((f) => ({ ...f, timerSoundEnabled: e.target.checked }))}
-              className="h-5 w-5"
+              className="h-6 w-6 accent-amber-400"
             />
             Звук наприкінці відпочинку
           </label>
-          <label className="flex items-center gap-3 text-sm">
+          <label className="flex min-h-11 items-center gap-3 text-sm">
             <input
               type="checkbox"
               checked={form.timerVibrationEnabled}
               onChange={(e) =>
                 setForm((f) => ({ ...f, timerVibrationEnabled: e.target.checked }))
               }
-              className="h-5 w-5"
+              className="h-6 w-6 accent-amber-400"
             />
             Вібрація
           </label>
@@ -185,9 +124,9 @@ export const SettingsForm = ({
             Дозволити сповіщення
           </Button>
           <Button
-            onClick={() => handleSaveSettings('timer')}
+            onClick={handleSaveTimer}
             disabled={pending}
-            variant="outline"
+            className="touch-target h-12"
           >
             Зберегти таймер
           </Button>

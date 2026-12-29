@@ -1,8 +1,8 @@
 @AGENTS.md
 
-# sportapp — Gym ABC Tracker
+# sportapp — трекер тренувань
 
-Мобільний (browser-first, PWA) трекер гіпертрофії для одного користувача. Інтерфейс і всі тексти — **українською**.
+Мобільний (browser-first, PWA) трекер силових тренувань для одного користувача. Інтерфейс і всі тексти — **українською**.
 
 ## Стек
 - Next.js 16 (App Router, Server Actions), React 19, Tailwind 4.
@@ -14,24 +14,24 @@
 - `src/app/actions/` — Server Actions; кожна мутація даних проходить тут і викликає `revalidatePath`.
 - `src/components/<розділ>/` — клієнтські компоненти (`workout`, `home`, `history`, `weight`, `program`, `settings`, `ui`).
 - `src/lib/db/` — схема, підключення, доступ до даних (`workout-sessions.ts` — серце застосунку).
-- `src/lib/progression/` — подвійна прогресія (вага/повтори), застій, e1RM.
-- `src/lib/program/` — порядок A → B → C, 13 циклів програми, чергування вправ.
+- `src/lib/progression/` — подвійна прогресія з умовою чистої техніки, перерви, форматування підходів.
+- `src/lib/program/` — черга A/B, каталог вправ і програма (`seed.ts`).
 - `drizzle/` — SQL-міграції; `scripts/` — сиди й службові скрипти; `telegram-ingest/` — бот, що створює issues.
 
 ## Предметні правила
-- Тренування йдуть A → B → C без прив’язки до днів і календарних тижнів; дата лише записується.
-  Наступне — після останнього завершеного. Одне завершене тренування кожного коду на день.
-- Цикл = одне коло A-B-C; цикл відкриває A, тож номер циклу = кількість завершених A від `programStartDate`
-  (`getCycleState`). У БД номер циклу лежить у `workout_sessions.week_number` (назва історична).
-- Програма з 13 циклів: 7 — розвантаження, 13 — тест (1 підхід), 8–12 — +1 підхід для деяких вправ.
-- Пари вправ (`rotation_group`) чергуються щоцикла за `rotation_phase`; фази узгоджені між A/B/C
-  (підтягування в A ↔ тяга верхнього блоку в C тощо).
-- Прогресію рахує лише історія `normal`-сесій (`countsTowardProgression`); застій 2 рази поспіль → зниження ваги.
-- `progression_state` — лише кеш; джерело правди — завершені сесії (`evaluateProgressionHistory`).
+Повністю — `docs/training-system.md`.
+- A і B чергуються без прив’язки до днів; `H` (дім) черги не зсуває. Одне завершене тренування кожного коду на день.
+- Історія й прогресія ведуться за вправою (`exercise_logs.exercise_id`), а не за слотом: заміна має власний прогрес.
+- Вага росте після двох поспіль чистих сесій на верхній межі. Перерва починається з 22 днів, не раніше.
+- Прогресія завжди рахується з завершених сесій; `progression_state`, `week_number`, `mode`, `rotation_*` і
+  цільові поля слотів більше не використовуються (колонки лишено, бо міграції тільки додають).
+- `set_logs.reps` — секунди, якщо `exercises.measure = 'seconds'`; `weight` для `band` — рівень стрічки 1–3.
+- Зміна `seed.ts` не змінює вже заповнену базу. `scripts/switch-program.ts` видаляє всі тренування й
+  програму (вага тіла й налаштування лишаються); без `--yes` лише показує кількість записів.
 
 ## Критичні модулі (зміни тут = високий ризик)
 `src/lib/db/schema.ts` + `drizzle/`, `src/lib/db/index.ts`, `src/lib/db/workout-sessions.ts`,
-`src/lib/progression/*`, `src/lib/program/week-cycle.ts`, `src/lib/program/schedule.ts`,
+`src/lib/progression/*`, `src/lib/program/schedule.ts`, `src/lib/db/switch-program.ts`,
 `src/app/actions/*`, `next.config.ts`, `vercel.json`, `.github/workflows/`, `telegram-ingest/`.
 
 ## Команди
