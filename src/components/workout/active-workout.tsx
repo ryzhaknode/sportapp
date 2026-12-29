@@ -2,7 +2,7 @@
 
 import { unstable_rethrow } from 'next/navigation'
 import { useEffect, useState, useTransition } from 'react'
-import { ArrowLeftRight, Check, ChevronDown, ListChecks, SkipForward } from 'lucide-react'
+import { ArrowLeftRight, Check, ChevronRight, ListChecks, SkipForward } from 'lucide-react'
 import {
   actionAbandonSession,
   actionAddExtraSet,
@@ -15,7 +15,10 @@ import {
   actionSkipSet,
   actionSwapExercise,
 } from '@/app/actions/workout-session'
+import { TechniqueFigure } from '@/components/technique/technique-figure'
+import { TechniqueGuide } from '@/components/technique/technique-guide'
 import { Button } from '@/components/ui/button'
+import { Sheet } from '@/components/ui/sheet'
 import { BackAdvice, ExerciseRating, type Rating } from '@/components/workout/exercise-rating'
 import { RestTimerBar } from '@/components/workout/rest-timer-bar'
 import { SetForm, type SetFormValues } from '@/components/workout/set-form'
@@ -26,6 +29,7 @@ import { formatDecimalKg, parseDecimalKg } from '@/lib/decimal-kg-input'
 import { useWakeLock } from '@/lib/hooks/use-wake-lock'
 import { PROGRESSION_LABELS, PROGRESSION_TEXT_CLASS, WORKOUT_INFO } from '@/lib/program/types'
 import { formatRepRange, formatWeight } from '@/lib/progression/weight'
+import { getTechnique } from '@/lib/technique/guides'
 import { cn, formatDuration, pluralUk } from '@/lib/utils'
 
 interface ActiveWorkoutProps {
@@ -70,7 +74,7 @@ export const ActiveWorkout = ({ detail, timerSound, timerVibration }: ActiveWork
   const [editingId, setEditingId] = useState<number | null>(null)
   const [form, setForm] = useState<{ setId: number; values: SetFormValues } | null>(null)
   const [rating, setRating] = useState<{ logId: number; value: Rating } | null>(null)
-  const [sheet, setSheet] = useState<'plan' | 'swap' | 'skip' | null>(null)
+  const [sheet, setSheet] = useState<'plan' | 'swap' | 'skip' | 'technique' | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [elapsedSec, setElapsedSec] = useState(0)
   const [pending, startTransition] = useTransition()
@@ -189,6 +193,7 @@ export const ActiveWorkout = ({ detail, timerSound, timerVibration }: ActiveWork
   const main = mainButton()
 
   const target = formatWeight(exercise.suggestedWeight, exercise.weightType)
+  const technique = getTechnique(exercise.name)
   const canSwap = exercise.status === 'pending' && exercise.swapOptions.length > 0
 
   return (
@@ -234,7 +239,15 @@ export const ActiveWorkout = ({ detail, timerSound, timerVibration }: ActiveWork
       </header>
 
       <section>
-        <h1 className="text-2xl font-bold leading-tight tracking-tight">{exercise.name}</h1>
+        <h1 className="text-2xl font-bold leading-tight tracking-tight">
+          {technique ? (
+            <button type="button" className="text-left" onClick={() => setSheet('technique')}>
+              {exercise.name}
+            </button>
+          ) : (
+            exercise.name
+          )}
+        </h1>
         <p className="mt-1 text-sm text-muted-foreground">
           {exercise.sets.length} {pluralUk(exercise.sets.length, 'підхід', 'підходи', 'підходів')} по{' '}
           {formatRepRange(exercise.repMin, exercise.repMax, exercise.measure, exercise.perSide)}
@@ -254,23 +267,24 @@ export const ActiveWorkout = ({ detail, timerSound, timerVibration }: ActiveWork
             <span className="font-medium tabular-nums text-foreground">{exercise.lastResult}</span>
           </p>
         )}
-        {exercise.cue && (
-          <details
-            key={exercise.exerciseId}
-            className="group -mb-2 mt-2 border-t border-border"
-            open={exercise.suggestedStatus === 'first'}
-          >
-            <summary className="flex min-h-11 cursor-pointer items-center text-sm font-medium">
-              Техніка
-              <ChevronDown
-                className="ml-auto h-5 w-5 text-muted-foreground transition-transform group-open:rotate-180"
-                aria-hidden="true"
-              />
-            </summary>
-            <p className="pb-3 text-[15px] leading-relaxed text-muted-foreground">{exercise.cue}</p>
-          </details>
-        )}
       </section>
+
+      {technique && (
+        <button
+          type="button"
+          onClick={() => setSheet('technique')}
+          className="flex items-center gap-3 rounded-2xl bg-card p-3 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        >
+          <TechniqueFigure drawing={technique.drawing} step="load" className="h-16 w-24 shrink-0" />
+          <span className="min-w-0 flex-1">
+            <span className="block font-semibold">Як робити</span>
+            <span className="line-clamp-2 text-sm leading-snug text-muted-foreground">
+              {exercise.cue ?? 'Техніка у 3 кроки'}
+            </span>
+          </span>
+          <ChevronRight className="h-5 w-5 shrink-0 text-muted-foreground" aria-hidden="true" />
+        </button>
+      )}
 
       <section className="flex flex-col gap-4 rounded-2xl bg-card p-4">
         <ol className="flex flex-wrap gap-2">
@@ -391,6 +405,11 @@ export const ActiveWorkout = ({ detail, timerSound, timerVibration }: ActiveWork
         </div>
       </footer>
 
+      {sheet === 'technique' && technique && (
+        <Sheet title={exercise.name} onClose={() => setSheet(null)}>
+          <TechniqueGuide guide={technique} />
+        </Sheet>
+      )}
       {sheet === 'swap' && (
         <SwapSheet
           options={exercise.swapOptions}

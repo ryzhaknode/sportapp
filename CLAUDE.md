@@ -15,6 +15,7 @@
 - `src/components/<розділ>/` — клієнтські компоненти (`workout`, `home`, `history`, `weight`, `program`, `settings`, `ui`).
 - `src/lib/db/` — схема, підключення, доступ до даних (`workout-sessions.ts` — серце застосунку).
 - `src/lib/progression/` — подвійна прогресія з умовою чистої техніки, перерви, форматування підходів.
+- `src/lib/technique/` — техніка кожної вправи: тексти (`guides.ts`) і пози для малюнків (`drawings.ts`), ключі з `seed.ts`.
 - `src/lib/program/` — черга A/B, каталог вправ і програма (`seed.ts`).
 - `drizzle/` — SQL-міграції; `scripts/` — сиди й службові скрипти; `telegram-ingest/` — бот, що створює issues.
 
