@@ -98,16 +98,6 @@ const chair = (x: number, y: number, lean: number): Gear[] => [
   pad(x - 11, y + 2, x - 11 - lean, y - 44),
 ]
 
-/** Elastic loop just above the knee, across the thigh. */
-const thighBand = (j: Figure['joints']): Gear => {
-  const [hx, hy] = j.hip
-  const [kx, ky] = j.knee
-  const len = Math.hypot(kx - hx, ky - hy)
-  const [ux, uy] = [(kx - hx) / len, (ky - hy) / len]
-  const [cx, cy] = [hx + (kx - hx) * 0.78, hy + (ky - hy) * 0.78]
-  return band([cx - uy * 8, cy + ux * 8], [cx + uy * 8, cy - ux * 8])
-}
-
 /** Sled direction of the leg press: 40° up from the hips. */
 const SLED: Point = [0.766, -0.643]
 const LEG_PRESS_HIP: Point = [70, 112]
@@ -194,16 +184,6 @@ export const DRAWINGS: Record<string, Drawing> = {
         weight(j.foot[1] > 80 ? [j.foot[0] + 4, j.foot[1] - 9] : [j.foot[0] + 9, j.foot[1] + 3]),
       ],
     },
-  ),
-  glute_bridge: side(
-    { hip: [92, 134], torso: -90, hand: [90, 137], elbow: -1, foot: [128, 137] },
-    { hip: [86, 113], torso: -120, neck: 30, hand: [90, 137], elbow: -1, foot: [128, 137] },
-    { active: ['thigh', 'torso'], track: 'hip', shift: [-8, -16], gear: (j) => [thighBand(j)] },
-  ),
-  band_steps: front(
-    { hip: [82, 77], hands: [[74, 71], [90, 71]], feet: [[72, 138], [92, 138]] },
-    { hip: [102, 79], hands: [[94, 73], [110, 73]], feet: [[76, 138], [128, 138]] },
-    { active: ['thigh'], track: 'foot', shift: [6, -14], bow: -8, gear: (j) => [band(j.knee2!, j.knee)] },
   ),
   chest_press: side(
     { hip: [66, 98], torso: 0, hand: [80, 64], foot: [94, 138] },
@@ -299,16 +279,6 @@ export const DRAWINGS: Record<string, Drawing> = {
     { elbows: [[86, 64], [114, 64]], hands: [[97, 36], [103, 36]] },
     { active: ['torso'], track: 'hand', shift: [18, 0], gear: (j) => [stack(12, 36), cable([24, 66], j.hand2!)] },
   ),
-  side_plank: side(
-    { hip: [92, 133], torso: -64.7, hand: [68, 138], elbowAt: [54, 137], foot: [154, 136], toes: -60, far: { hand: [90, 122] } },
-    { hip: [93, 122], torso: -78, hand: [66, 138], elbowAt: [52, 136], foot: [155, 136], toes: -60, far: { hand: [90, 111] } },
-    { active: ['torso'], track: 'hip', shift: [12, -20] },
-  ),
-  plank: side(
-    { hip: [86, 114], torso: 90, neck: -6, hand: [148, 138], elbowAt: [128, 136], foot: [34, 136], toes: 150 },
-    { hip: [86.6, 121], torso: 80, hand: [148, 138], elbowAt: [128, 136], foot: [23, 133], toes: 60 },
-    { active: ['torso'], track: 'knee', shift: [4, -34] },
-  ),
   cable_curl: side(
     { hip: [84, 76], torso: 0, hand: [94, 75], foot: [84, 138] },
     { hip: [84, 76], torso: 0, hand: [100, 41], foot: [84, 138] },
@@ -329,9 +299,71 @@ export const DRAWINGS: Record<string, Drawing> = {
     { hip: [80, 76], torso: 6, hand: [93, 76.5], elbowAt: [85, 56], foot: [80, 138] },
     { active: ['upperArm'], track: 'hand', shift: [14, 0], bow: 6, gear: (j) => [bar(114, -8, 164, -8), stack(158, 40), cable([114, -8], j.hand)] },
   ),
-  calf_raise: side(
-    { hip: [93, 74], torso: 0, hand: [130, 50], foot: [92, 136], toes: -22 },
-    { hip: [95, 60], torso: 0, hand: [131, 42], foot: [94, 122], toes: 48 },
-    { active: ['shin'], track: 'foot', shift: [-16, 0], gear: () => [pad(102, 138, 132, 138), bar(138, 10, 138, FLOOR_Y)] },
+  suitcase_carry: side(
+    { hip: [52, 76], torso: 0, hand: [55, 76], foot: [52, 138] },
+    { hip: [124, 78], torso: 0, hand: [127, 78], foot: [142, 137], toes: -15, far: { foot: [102, 134], toes: 45 } },
+    { active: ['torso'], track: 'hip', shift: [14, -14], gear: (j) => [weight([j.hand[0], j.hand[1] + 5])] },
+  ),
+  calf_leg_press: side(
+    { hip: LEG_PRESS_HIP, torso: -45, neck: 12, hand: [68, 116], foot: sledFoot(60), toes: -146 },
+    { hip: LEG_PRESS_HIP, torso: -45, neck: 12, hand: [68, 116], foot: sledFoot(62), toes: -72 },
+    {
+      active: ['shin'],
+      track: 'toe',
+      shift: [22, 26],
+      gear: (j) => {
+        const [tx, ty] = j.toe!
+        const along = (tx - LEG_PRESS_HIP[0]) * SLED[0] + (ty - LEG_PRESS_HIP[1]) * SLED[1] + 5
+        const [x, y] = sledFoot(along)
+        return [
+          bar(92, 130, 166, 68),
+          bar(92, 130, 92, FLOOR_Y),
+          pad(66, 122, 30, 86),
+          pad(66, 122, 82, 124),
+          bar(x + 13, y + 15, x - 17, y - 20),
+        ]
+      },
+    },
+  ),
+  band_squat: side(
+    { hip: [96, 78], torso: 3, hand: [110, 40], foot: [98, 138] },
+    { hip: [70, 103], torso: 28, neck: -16, hand: [103, 70], foot: [98, 138] },
+    { active: ['thigh'], track: 'hip', shift: [-20, -6], bow: 6, gear: (j) => [band([106, 141], j.hand)] },
+  ),
+  chair_squat: side(
+    { hip: [96, 78], torso: 3, hand: [128, 62], foot: [98, 138] },
+    { hip: [64, 100], torso: 24, neck: -14, hand: [118, 72], foot: [98, 138] },
+    {
+      active: ['thigh'],
+      track: 'hip',
+      shift: [-20, -6],
+      bow: 6,
+      gear: () => [pad(36, 112, 72, 112), pad(34, 110, 34, 70), bar(40, 114, 40, FLOOR_Y), bar(68, 114, 68, FLOOR_Y)],
+    },
+  ),
+  band_row: side(
+    { hip: [58, 133], torso: 0, hand: [99, 104], foot: [120, 134], toes: -85 },
+    { hip: [58, 133], torso: 0, hand: [75, 111], foot: [120, 134], toes: -85 },
+    { active: ['torso', 'upperArm'], track: 'hand', shift: [6, -14], gear: (j) => [band([124, 129], j.hand)] },
+  ),
+  band_pulldown: side(
+    { hip: [80, 106], torso: 5, hand: [106, 28], foot: [50, 138], toes: 170 },
+    { hip: [80, 106], torso: 5, hand: [103, 75], foot: [50, 138], toes: 170 },
+    {
+      active: ['torso', 'upperArm'],
+      track: 'hand',
+      shift: [-36, 0],
+      gear: (j) => [bar(142, -4, 142, FLOOR_Y), band([139, 0], j.hand)],
+    },
+  ),
+  band_pull_apart: top(
+    { elbows: [[82, 66], [118, 66]], hands: [[88, 40], [112, 40]] },
+    { elbows: [[50, 84], [150, 84]], hands: [[26, 74], [174, 74]] },
+    { active: ['torso', 'upperArm'], track: 'hand', shift: [8, -14], bow: -10, gear: (j) => [band(j.hand2!, j.hand)] },
+  ),
+  band_curl: side(
+    { hip: [84, 76], torso: 0, hand: [94, 75], foot: [84, 138] },
+    { hip: [84, 76], torso: 0, hand: [100, 41], foot: [84, 138] },
+    { active: ['upperArm'], track: 'hand', shift: [14, 0], bow: 8, gear: (j) => [band([91, 141], j.hand)] },
   ),
 }
