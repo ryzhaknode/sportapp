@@ -1,4 +1,4 @@
-import { and, eq, inArray, notInArray } from 'drizzle-orm'
+import { asc, eq, inArray, notInArray } from 'drizzle-orm'
 import { getDb } from '@/lib/db'
 import { exercises, exerciseSlots, workoutTemplates } from '@/lib/db/schema'
 import { ensureSettings } from '@/lib/db/seed-program'
@@ -9,56 +9,79 @@ export interface SyncResult {
   removed: string[]
 }
 
+type Db = ReturnType<typeof getDb>
+type Statement = Parameters<Db['batch']>[0][number]
+
+/** Runs the statements as one transaction in a single request. */
+const runAtomically = async (db: Db, statements: Statement[]): Promise<void> => {
+  const [first, ...rest] = statements
+  if (first) await db.batch([first, ...rest])
+}
+
 /**
  * Brings a seeded database in line with src/lib/program/seed.ts without touching
  * workouts. Exercises are matched by name. Slots that stay keep the sets and rep
  * range set by hand; slots that go are archived, so old sessions still show them.
- * Safe to run again.
+ *
+ * Two batches rather than an interactive transaction: Turso drops a transaction
+ * that stays open over this many round trips. Safe to run again if the second fails.
  */
 export const syncProgram = async (): Promise<SyncResult> => {
   await ensureSettings()
-  return getDb().transaction(async (tx) => {
-    const result: SyncResult = { added: [], removed: [] }
+  const db = getDb()
+  const result: SyncResult = { added: [], removed: [] }
 
-    const known = new Map((await tx.select().from(exercises)).map((e) => [e.name, e]))
-    const byKey = new Map<string, typeof exercises.$inferSelect>()
-    for (const { key, ...values } of SEED_EXERCISES) {
-      const existing = known.get(values.name)
-      const [row] = existing
-        ? await tx.update(exercises).set(values).where(eq(exercises.id, existing.id)).returning()
-        : await tx.insert(exercises).values(values).returning()
-      byKey.set(key, row)
-    }
+  const known = new Map((await db.select().from(exercises)).map((e) => [e.name, e.id]))
+  const nameByKey = new Map<string, string>()
+  await runAtomically(db, [
+    ...SEED_EXERCISES.map(({ key, ...values }) => {
+      nameByKey.set(key, values.name)
+      const id = known.get(values.name)
+      return id === undefined
+        ? db.insert(exercises).values(values)
+        : db.update(exercises).set(values).where(eq(exercises.id, id))
+    }),
     // Retired exercises keep their history but are no longer offered as replacements.
-    await tx
+    db
       .update(exercises)
       .set({ swapGroup: null })
-      .where(notInArray(exercises.id, [...byKey.values()].map((e) => e.id)))
+      .where(notInArray(exercises.name, SEED_EXERCISES.map((e) => e.name))),
+  ])
 
-    const templates = await tx
+  const [rows, templates, slots] = await Promise.all([
+    db.select().from(exercises),
+    db
       .select()
       .from(workoutTemplates)
-      .where(inArray(workoutTemplates.code, SEED_WORKOUTS.map((w) => w.code)))
+      .where(inArray(workoutTemplates.code, SEED_WORKOUTS.map((w) => w.code))),
+    db
+      .select({ slot: exerciseSlots, name: exercises.name })
+      .from(exerciseSlots)
+      .innerJoin(exercises, eq(exercises.id, exerciseSlots.exerciseId))
+      .where(eq(exerciseSlots.archived, false))
+      .orderBy(asc(exerciseSlots.sortOrder), asc(exerciseSlots.id)),
+  ])
+  const byName = new Map(rows.map((e) => [e.name, e]))
 
-    for (const workout of SEED_WORKOUTS) {
-      const template = templates.find((t) => t.code === workout.code)
-      if (!template) throw new Error(`No workout ${workout.code} in the database`)
-      const current = await tx
-        .select({ slot: exerciseSlots, name: exercises.name })
-        .from(exerciseSlots)
-        .innerJoin(exercises, eq(exercises.id, exerciseSlots.exerciseId))
-        .where(and(eq(exerciseSlots.workoutTemplateId, template.id), eq(exerciseSlots.archived, false)))
-      const kept = new Set<number>()
+  const changes: Statement[] = []
+  for (const workout of SEED_WORKOUTS) {
+    const template = templates.find((t) => t.code === workout.code)
+    if (!template) throw new Error(`No workout ${workout.code} in the database`)
+    const current = slots.filter((s) => s.slot.workoutTemplateId === template.id)
+    const kept = new Set<number>()
 
-      for (const [sortOrder, seed] of workout.slots.entries()) {
-        const exercise = byKey.get(seed.exerciseKey)!
-        const match = current.find((c) => c.slot.exerciseId === exercise.id)
-        if (match) {
-          kept.add(match.slot.id)
-          await tx.update(exerciseSlots).set({ sortOrder }).where(eq(exerciseSlots.id, match.slot.id))
-          continue
-        }
-        await tx.insert(exerciseSlots).values({
+    for (const [sortOrder, seed] of workout.slots.entries()) {
+      const exercise = byName.get(nameByKey.get(seed.exerciseKey)!)!
+      const match = current.find((c) => c.slot.exerciseId === exercise.id)
+      if (match) {
+        kept.add(match.slot.id)
+        changes.push(
+          db.update(exerciseSlots).set({ sortOrder }).where(eq(exerciseSlots.id, match.slot.id)),
+        )
+        continue
+      }
+      changes.push(
+        db.insert(exerciseSlots).values({
           workoutTemplateId: template.id,
           exerciseId: exercise.id,
           sortOrder,
@@ -70,16 +93,19 @@ export const syncProgram = async (): Promise<SyncResult> => {
           restSec: seed.restSec,
           increment: exercise.increment!,
           optional: seed.optional ?? false,
-        })
-        result.added.push(`${workout.code}: ${exercise.name}`)
-      }
-
-      for (const { slot, name } of current) {
-        if (kept.has(slot.id)) continue
-        await tx.update(exerciseSlots).set({ archived: true }).where(eq(exerciseSlots.id, slot.id))
-        result.removed.push(`${workout.code}: ${name}`)
-      }
+        }),
+      )
+      result.added.push(`${workout.code}: ${exercise.name}`)
     }
-    return result
-  })
+
+    for (const { slot, name } of current) {
+      if (kept.has(slot.id)) continue
+      changes.push(
+        db.update(exerciseSlots).set({ archived: true }).where(eq(exerciseSlots.id, slot.id)),
+      )
+      result.removed.push(`${workout.code}: ${name}`)
+    }
+  }
+  await runAtomically(db, changes)
+  return result
 }
