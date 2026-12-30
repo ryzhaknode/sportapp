@@ -36,6 +36,19 @@ describe('seeded program', () => {
     }
   })
 
+  it('keeps body weight and band exercises out of the gym, replacements included', () => {
+    const home = new Set(['bodyweight', 'band'])
+    for (const w of SEED_WORKOUTS) {
+      for (const slot of w.slots) {
+        const { swapGroup } = byKey.get(slot.exerciseKey)!
+        expect(swapGroup.startsWith('home_'), slot.exerciseKey).toBe(w.code === 'H')
+      }
+    }
+    for (const e of SEED_EXERCISES) {
+      expect(home.has(e.weightType), e.key).toBe(e.swapGroup.startsWith('home_'))
+    }
+  })
+
   it('offers a replacement for every planned gym exercise', () => {
     for (const w of SEED_WORKOUTS.filter((x) => x.code !== 'H')) {
       for (const slot of w.slots.filter((s) => !s.optional)) {

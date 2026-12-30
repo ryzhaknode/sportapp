@@ -26,6 +26,7 @@ import {
   workoutTemplates,
 } from '@/lib/db/schema'
 import { ensureSettings } from '@/lib/db/seed-program'
+import { syncProgram } from '@/lib/db/sync-program'
 import { countSwitchData, switchProgram } from '@/lib/db/switch-program'
 import {
   addExtraSet,
@@ -239,12 +240,12 @@ describe('swapping', () => {
   it('for good changes the program; other groups are refused', async () => {
     const id = await startWorkoutSession('A', FRESH)
     const { exercises: exs } = await load(id)
-    const plank = exs[4].swapOptions.find((o) => o.name === 'Бічна планка')!
-    await swapExercise({ exerciseLogId: exs[4].id, exerciseId: plank.exerciseId, permanent: true })
+    const carry = exs[4].swapOptions.find((o) => o.name === 'Прогулянка з гантеллю в одній руці')!
+    await swapExercise({ exerciseLogId: exs[4].id, exerciseId: carry.exerciseId, permanent: true })
     expect((await load(id)).exercises[4]).toMatchObject({ measure: 'seconds', repMin: 20, repMax: 40 })
     expect((await getTemplateByCode('A'))!.slots[4]).toMatchObject({ repMin: 20, repMax: 40 })
     await expect(
-      swapExercise({ exerciseLogId: exs[0].id, exerciseId: plank.exerciseId, permanent: false }),
+      swapExercise({ exerciseLogId: exs[0].id, exerciseId: carry.exerciseId, permanent: false }),
     ).rejects.toThrow('INVALID_SWAP')
   })
 })
@@ -269,5 +270,42 @@ describe('switchProgram', () => {
     expect((await db.select().from(programs))[0].name).not.toBe('Стара програма')
     expect((await ensureSettings()).timerSoundEnabled).toBe(false)
     expect(await getWorkoutPreviews()).toHaveLength(3)
+  })
+})
+
+describe('syncProgram', () => {
+  it('applies the seed, archives what left and keeps history and manual changes', async () => {
+    const db = getDb()
+    // A database from before the change: home had a side plank, no band row.
+    const home = (await getTemplateByCode('H'))!
+    const row = home.slots.find((s) => s.exercise.name === 'Тяга довгої резинки сидячи')!
+    const [plank] = await db
+      .insert(exercises)
+      .values({ name: 'Бічна планка', muscleGroup: 'core', weightType: 'bodyweight', measure: 'seconds', swapGroup: 'core' })
+      .returning()
+    await db.update(exerciseSlots).set({ exerciseId: plank.id }).where(eq(exerciseSlots.id, row.id))
+    await db.delete(exercises).where(eq(exercises.id, row.exerciseId))
+    const pushUp = home.slots.find((s) => s.exercise.name === 'Віджимання')!
+    await db.update(exerciseSlots).set({ sets: 4 }).where(eq(exerciseSlots.id, pushUp.id))
+    const session = await runSession('H')
+
+    expect(await syncProgram()).toEqual({
+      added: ['H: Тяга довгої резинки сидячи'],
+      removed: ['H: Бічна планка'],
+    })
+    expect(await syncProgram()).toEqual({ added: [], removed: [] })
+
+    const after = (await getTemplateByCode('H'))!.slots
+    expect(after.map((s) => s.exercise.name)).toEqual([
+      ...home.slots.map((s) => s.exercise.name),
+    ])
+    expect(after.find((s) => s.id === pushUp.id)!.sets).toBe(4)
+    const old = await load(session)
+    expect(old.exercises.map((e) => e.name)).toContain('Бічна планка')
+    expect((await getAllExerciseProgress()).map((p) => p.exercise.name)).toContain('Бічна планка')
+
+    advanceDays(1)
+    const gym = await load(await startWorkoutSession('A', FRESH))
+    expect(gym.exercises.flatMap((e) => e.swapOptions.map((o) => o.name))).not.toContain('Бічна планка')
   })
 })

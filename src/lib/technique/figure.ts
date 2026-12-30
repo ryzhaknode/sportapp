@@ -28,7 +28,7 @@ export interface Figure {
   bones: Bone[]
   /** Points equipment and arrows can attach to. */
   joints: Record<'hip' | 'shoulder' | 'hand' | 'elbow' | 'foot' | 'knee', Point> &
-    Partial<Record<'hand2' | 'elbow2' | 'foot2' | 'knee2', Point>>
+    Partial<Record<'hand2' | 'elbow2' | 'foot2' | 'knee2' | 'toe', Point>>
 }
 
 const rad = (deg: number): number => (deg * Math.PI) / 180
@@ -78,7 +78,7 @@ export const sideFigure = (pose: SidePose): Figure => {
     add(foot, LENGTH.foot * Math.cos(rad(deg)), LENGTH.foot * Math.sin(rad(deg)))
 
   const bones: Bone[] = []
-  const joints: Figure['joints'] = { hip, shoulder, hand: pose.hand, elbow, foot: pose.foot, knee }
+  const joints: Figure['joints'] = { hip, shoulder, hand: pose.hand, elbow, foot: pose.foot, knee, toe: toe(pose.foot, pose.toes ?? 0) }
   if (pose.far?.foot) {
     const knee2 = solveJoint(hip, pose.far.foot, LENGTH.thigh, LENGTH.shin, pose.knee ?? -1)
     bones.push(
